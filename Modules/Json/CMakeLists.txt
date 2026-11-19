@@ -1,1 +1,0 @@
-xy_module(Json DEPS Core)
