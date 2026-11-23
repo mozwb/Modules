@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #ifdef XY_DEBUG
 #include "Log/Log.h"
 #include "DataStoreDevice.h"

@@ -1,4 +1,4 @@
-#include "Network/src/ReactorPoller.h"
+#include "Network/ReactorPoller.h"
 #include "Network/NetworkError.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -178,8 +178,8 @@ namespace X_Y::detail
                 {
                     std::lock_guard lock(m_Mutex);
                     if (!m_Watches.emplace(
-                            id,
-                            Watch{static_cast<SOCKET>(nativeSocket), interest})
+                                      id,
+                                      Watch{static_cast<SOCKET>(nativeSocket), interest})
                              .second)
                         throw std::logic_error("Duplicate Reactor registration id");
                 }
