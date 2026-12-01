@@ -7,6 +7,14 @@
 #include <memory>
 #include <vector>
 
+// IoContext（对外给业务用的总机）
+//     ↓ 持有
+// IoContextState（IoContext内部状态，注册表、定时器堆、任务队列）
+//     ↓ 持有
+// ReactorPoller *poller;  // 这个抽象接口
+//     ↓ 实现类（运行时才确定）
+//     EpollPoller（Linux） / IocpPoller（Windows） / KqueuePoller（macOS）
+
 namespace X_Y::detail
 {
     struct PollerEvent
