@@ -6,6 +6,7 @@
 #忽略当前目录某文件
 git_push.bat
 out/
+test/
 # ./dist_manifest.txt
 # 琉璃笔记（不纳入版本控制）
 _notes/

@@ -5,6 +5,8 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+include(CTest)
+
 
 file(GLOB XY_CORE_SRC "${CMAKE_CURRENT_SOURCE_DIR}/src/Core/*.cpp")
 add_library(Core STATIC ${XY_CORE_SRC})
@@ -91,5 +93,14 @@ target_include_directories(Network PUBLIC
 target_link_libraries(Network PUBLIC Memory Thread Core)
 if(WIN32)
     target_link_libraries(Network PUBLIC ws2_32 iphlpapi)
+endif()
+
+if(BUILD_TESTING)
+    add_executable(NetworkHttpTests tests/NetworkHttpTests.cpp)
+    target_link_libraries(NetworkHttpTests PRIVATE Network)
+    if(MSVC)
+        target_compile_options(NetworkHttpTests PRIVATE /EHsc)
+    endif()
+    add_test(NAME NetworkHttpTests COMMAND NetworkHttpTests)
 endif()
 

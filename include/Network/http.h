@@ -80,7 +80,7 @@ namespace X_Y
         Error
     };
 
-    // 一个状态机，两个方向。TCP 是流：Feed 可以喂半个消息。
+    // 一个状态机，两个方向。TCP 是流：Feed 可以喂半个消息；支持 Content-Length 和 chunked body。
     // 一次只处理一个消息，Complete 之后多来的字节不解析（不做 keep-alive）。
     class HttpParser
     {
@@ -99,6 +99,9 @@ namespace X_Y
         HttpParseStatus Feed(const void *data, std::size_t size);
         HttpParseStatus Feed(const Buffer &buffer);
 
+        // Set before parsing a response to a HEAD request; Reset clears this flag.
+        void SetResponseToHead(bool value = true) noexcept { responseToHead = value; }
+
         const Request &GetRequest() const noexcept { return request; }    // Kind::Request
         const Response &GetResponse() const noexcept { return response; } // Kind::Response
         const std::string &GetError() const noexcept { return error; }
@@ -111,6 +114,10 @@ namespace X_Y
             StartLine,
             Headers,
             Body,
+            ChunkSize,
+            ChunkData,
+            ChunkDataCrlf,
+            Trailers,
             Done,
             Failed
         };
@@ -130,6 +137,7 @@ namespace X_Y
         Buffer body;
         std::size_t headerBytes = 0;
         std::uint64_t bodyRemaining = 0;
+        bool responseToHead = false;
     };
 
     // ── 发：序列化 ──
