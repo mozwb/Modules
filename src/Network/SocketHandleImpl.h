@@ -8,6 +8,7 @@
 #include <string>
 #include <string_view>
 #include <cstring>
+#include <vector>
 
 namespace X_Y
 {
@@ -153,4 +154,9 @@ namespace X_Y
     };
 
     SocketHandleImpl *CreateSocketHandleImpl(AddressFamily family, SocketType type);
+
+    // Internal resolver shared by blocking connects and asynchronous DNS requests.
+    std::vector<SocketAddr> ResolveTcpAddresses(const std::string &host, std::uint16_t port);
+    std::vector<SocketAddr> ResolveUdpAddresses(const std::string &host, std::uint16_t port);
+
 }

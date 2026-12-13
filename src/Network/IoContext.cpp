@@ -6,7 +6,6 @@
 
 #include <atomic>
 #include <chrono>
-#include <cstring>
 #include <deque>
 #include <exception>
 #include <limits>
@@ -19,104 +18,10 @@
 #include <utility>
 #include <vector>
 
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#else
-#include <netdb.h>
-#include <netinet/in.h>
-#endif
-
 namespace X_Y::detail
 {
     namespace
     {
-        [[noreturn]] void ThrowResolveError(int error, const char *detail)
-        {
-            throw NetworkError("getaddrinfo", error, detail);
-        }
-
-        std::vector<SocketAddr> ResolveTcpAddresses(
-            const std::string &host,
-            std::uint16_t port)
-        {
-#ifdef _WIN32
-            WSADATA data{};
-            const int startupError = WSAStartup(MAKEWORD(2, 2), &data);
-            if (startupError != 0)
-                ThrowResolveError(
-                    startupError,
-                    ("WSAStartup failed with error " + std::to_string(startupError)).c_str());
-            struct WinsockCleanup
-            {
-                ~WinsockCleanup() { WSACleanup(); }
-            } cleanup;
-#endif
-
-            const std::string service = std::to_string(port);
-            addrinfo hints{};
-            hints.ai_family = AF_UNSPEC;
-            hints.ai_socktype = SOCK_STREAM;
-            hints.ai_protocol = IPPROTO_TCP;
-
-            addrinfo *rawAddresses = nullptr;
-            const int error =
-                getaddrinfo(host.c_str(), service.c_str(), &hints, &rawAddresses);
-            if (error != 0)
-            {
-#ifdef _WIN32
-                ThrowResolveError(
-                    error,
-                    ("Winsock getaddrinfo error " + std::to_string(error)).c_str());
-#else
-                ThrowResolveError(error, gai_strerror(error));
-#endif
-            }
-
-            const std::unique_ptr<addrinfo, decltype(&freeaddrinfo)> addresses(
-                rawAddresses,
-                &freeaddrinfo);
-            std::vector<SocketAddr> result;
-            for (const addrinfo *entry = addresses.get();
-                 entry != nullptr;
-                 entry = entry->ai_next)
-            {
-                if (entry->ai_addr == nullptr)
-                    continue;
-
-                SocketAddr address{};
-                if (entry->ai_addr->sa_family == AF_INET)
-                {
-                    const auto *ipv4 =
-                        reinterpret_cast<const sockaddr_in *>(entry->ai_addr);
-                    address.family = AddressFamily::IPv4;
-                    address.port = ntohs(ipv4->sin_port);
-                    std::memcpy(address.ipBytes, &ipv4->sin_addr, 4);
-                }
-                else if (entry->ai_addr->sa_family == AF_INET6)
-                {
-                    const auto *ipv6 =
-                        reinterpret_cast<const sockaddr_in6 *>(entry->ai_addr);
-                    address.family = AddressFamily::IPv6;
-                    address.port = ntohs(ipv6->sin6_port);
-                    address.scopeId = ipv6->sin6_scope_id;
-                    std::memcpy(address.ipBytes, &ipv6->sin6_addr, 16);
-                }
-                else
-                {
-                    continue;
-                }
-                result.push_back(address);
-            }
-
-            if (result.empty())
-                throw NetworkError("getaddrinfo", 0, "no usable address was returned");
-            return result;
-        }
-
         ThreadPool &GetResolverPool()
         {
             static ThreadPool pool(2);
@@ -672,7 +577,7 @@ namespace X_Y
                 std::exception_ptr error;
                 try
                 {
-                    addresses = detail::ResolveTcpAddresses(host, port);
+                    addresses = X_Y::ResolveTcpAddresses(host, port);
                 }
                 catch (...)
                 {

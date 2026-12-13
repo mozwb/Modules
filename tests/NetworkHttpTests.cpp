@@ -1,4 +1,5 @@
 #include "Network/http.h"
+#include "Network/SocketHandle.h"
 
 #include <cstdlib>
 #include <iostream>
@@ -149,6 +150,24 @@ namespace
         }
         Require(rejectedValue, "serializer should reject control characters in header values");
     }
+
+    void TestTcpAddressResolution()
+    {
+        const std::vector<SocketAddr> addresses = ResolveTcpAddresses("127.0.0.1", 8080);
+        Require(!addresses.empty(), "resolver should return an address for an IPv4 literal");
+        Require(addresses.front().family == AddressFamily::IPv4 &&
+                    addresses.front().port == 8080,
+                "resolver should preserve address family and requested port");
+    }
+
+    void TestUdpAddressResolution()
+    {
+        const std::vector<SocketAddr> addresses = ResolveUdpAddresses("127.0.0.1", 5353);
+        Require(!addresses.empty(), "UDP resolver should return an address for an IPv4 literal");
+        Require(addresses.front().family == AddressFamily::IPv4 &&
+                    addresses.front().port == 5353,
+                "UDP resolver should preserve address family and requested port");
+    }
 }
 
 int main()
@@ -158,5 +177,7 @@ int main()
     TestMalformedMessages();
     TestResponsesWithoutBody();
     TestSerializerRejectsInvalidHeaders();
+    TestTcpAddressResolution();
+    TestUdpAddressResolution();
     return 0;
 }

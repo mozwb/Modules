@@ -4,37 +4,11 @@
 #include <limits>
 #include <memory>
 #include <stdexcept>
-#include <system_error>
-
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#else
-#include <netdb.h>
-#include <netinet/in.h>
-#endif
 
 namespace X_Y
 {
     namespace
     {
-        std::string SocketErrorText(int error)
-        {
-#ifdef _WIN32
-            return "Winsock error " + std::to_string(error);
-#else
-            return std::error_code(error, std::system_category()).message();
-#endif
-        }
-
-        [[noreturn]] void ThrowSocketError(const char *operation, int error)
-        {
-            throw NetworkError(operation, error, SocketErrorText(error));
-        }
-
         void ValidateTimeout(
             SocketTimeoutDirection direction,
             std::chrono::milliseconds timeout)
@@ -61,48 +35,6 @@ namespace X_Y
                     "failed to apply socket timeout");
         }
 
-#ifdef _WIN32
-        class WinsockSession
-        {
-        public:
-            WinsockSession()
-            {
-                WSADATA data{};
-                const int error = WSAStartup(MAKEWORD(2, 2), &data);
-                if (error != 0)
-                    ThrowSocketError("WSAStartup", error);
-            }
-
-            ~WinsockSession() { WSACleanup(); }
-        };
-#endif
-
-        std::optional<SocketAddr> ConvertAddress(const sockaddr *native)
-        {
-            if (native == nullptr)
-                return std::nullopt;
-
-            SocketAddr address{};
-            if (native->sa_family == AF_INET)
-            {
-                const auto *ipv4 = reinterpret_cast<const sockaddr_in *>(native);
-                address.family = AddressFamily::IPv4;
-                address.port = ntohs(ipv4->sin_port);
-                std::memcpy(address.ipBytes, &ipv4->sin_addr, 4);
-                return address;
-            }
-            if (native->sa_family == AF_INET6)
-            {
-                const auto *ipv6 = reinterpret_cast<const sockaddr_in6 *>(native);
-                address.family = AddressFamily::IPv6;
-                address.port = ntohs(ipv6->sin6_port);
-                address.scopeId = ipv6->sin6_scope_id;
-                std::memcpy(address.ipBytes, &ipv6->sin6_addr, 16);
-                return address;
-            }
-            return std::nullopt;
-        }
-
         class SocketStreamTransport final : public StreamTransport
         {
         public:
@@ -122,49 +54,18 @@ namespace X_Y
                 Close();
                 m_NonBlocking = false;
                 m_Connecting = false;
-#ifdef _WIN32
-                WinsockSession winsock;
-#endif
-
-                const std::string service = std::to_string(port);
-                addrinfo hints{};
-                hints.ai_family = AF_UNSPEC;
-                hints.ai_socktype = SOCK_STREAM;
-                hints.ai_protocol = IPPROTO_TCP;
-
-                addrinfo *rawAddresses = nullptr;
-                const int resolveError =
-                    getaddrinfo(host.c_str(), service.c_str(), &hints, &rawAddresses);
-                if (resolveError != 0)
-                {
-#ifdef _WIN32
-                    ThrowSocketError("getaddrinfo", resolveError);
-#else
-                    throw NetworkError(
-                        "getaddrinfo",
-                        resolveError,
-                        gai_strerror(resolveError));
-#endif
-                }
-                const std::unique_ptr<addrinfo, decltype(&freeaddrinfo)> addresses(
-                    rawAddresses,
-                    &freeaddrinfo);
 
                 std::optional<NetworkError> lastError;
-                for (const addrinfo *entry = addresses.get(); entry != nullptr; entry = entry->ai_next)
+                for (const SocketAddr &address : ResolveTcpAddresses(host, port))
                 {
-                    const auto address = ConvertAddress(entry->ai_addr);
-                    if (!address)
-                        continue;
-
                     try
                     {
-                        SocketHandle socket(address->family, SocketType::Stream);
+                        SocketHandle socket(address.family, SocketType::Stream);
                         if (m_SendTimeout.count() != 0)
                             ApplyTimeout(socket, SocketTimeoutDirection::Send, m_SendTimeout);
                         if (m_ReceiveTimeout.count() != 0)
                             ApplyTimeout(socket, SocketTimeoutDirection::Receive, m_ReceiveTimeout);
-                        socket.Connect(*address);
+                        socket.Connect(address);
                         m_Socket.emplace(std::move(socket));
                         return;
                     }
