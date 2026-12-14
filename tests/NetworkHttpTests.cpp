@@ -62,6 +62,23 @@ namespace
                 "decoded chunked body mismatch");
     }
 
+    void TestCloseDelimitedResponse()
+    {
+        HttpParser parser(HttpParser::Kind::Response);
+        Require(Feed(parser, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\nhel") ==
+                    HttpParseStatus::NeedMore,
+                "close-delimited response should wait for EOF");
+        Require(Feed(parser, "lo") == HttpParseStatus::NeedMore,
+                "close-delimited response should accumulate subsequent data");
+        Require(parser.EndOfInput() == HttpParseStatus::Complete,
+                "EOF should complete a close-delimited response");
+
+        const Buffer &body = parser.GetResponse().body;
+        Require(body.Size == 5 &&
+                    std::string(reinterpret_cast<const char *>(body.Data), body.Size) == "hello",
+                "close-delimited response body mismatch");
+    }
+
     void TestMalformedMessages()
     {
         const std::string invalidMessages[] = {
@@ -90,6 +107,20 @@ namespace
             "GET / HTTP/1.1\r\nX:" + std::string(HttpParser::MaxHeaderBytes, 'a');
         Require(Feed(oversizedHeaders, oversized) == HttpParseStatus::Error,
                 "oversized header section should be rejected");
+
+        HttpParser truncatedLength(HttpParser::Kind::Response);
+        Require(Feed(truncatedLength, "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nabc") ==
+                    HttpParseStatus::NeedMore,
+                "truncated Content-Length response should need more data");
+        Require(truncatedLength.EndOfInput() == HttpParseStatus::Error,
+                "EOF should reject a truncated Content-Length response");
+
+        HttpParser truncatedChunk(HttpParser::Kind::Response);
+        Require(Feed(truncatedChunk, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\na") ==
+                    HttpParseStatus::NeedMore,
+                "truncated chunk should need more data");
+        Require(truncatedChunk.EndOfInput() == HttpParseStatus::Error,
+                "EOF should reject a truncated chunked response");
     }
 
     void TestResponsesWithoutBody()

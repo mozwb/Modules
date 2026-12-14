@@ -319,6 +319,27 @@ namespace X_Y
         return Feed(buffer.Data, static_cast<std::size_t>(buffer.Size));
     }
 
+    HttpParseStatus HttpParser::EndOfInput()
+    {
+        const HttpParseStatus status = Decode();
+        if (status != HttpParseStatus::NeedMore)
+            return status;
+
+        if (phase != Phase::CloseDelimitedBody)
+        {
+            Fail("connection closed before HTTP message was complete");
+            return HttpParseStatus::Error;
+        }
+
+        if (kind == Kind::Response)
+            response.body = std::move(body);
+        else
+            request.body = std::move(body);
+
+        phase = Phase::Done;
+        return HttpParseStatus::Complete;
+    }
+
     HttpParseStatus HttpParser::Decode()
     {
         while (true)
@@ -385,6 +406,22 @@ namespace X_Y
 
                 phase = Phase::Done;
                 return HttpParseStatus::Complete;
+            }
+
+            case Phase::CloseDelimitedBody:
+            {
+                if (pending.size() > MaxBodyBytes - body.Size)
+                {
+                    Fail("payload too large");
+                    return HttpParseStatus::Error;
+                }
+
+                if (!pending.empty())
+                {
+                    body.Append(pending.data(), pending.size());
+                    pending.clear();
+                }
+                return HttpParseStatus::NeedMore;
             }
 
             case Phase::ChunkSize:
@@ -704,6 +741,12 @@ namespace X_Y
             if (!Utils::ParseUnsigned(Utils::Trim(*value), declared))
                 return Fail("bad Content-Length");
             bodyRemaining = declared;
+        }
+
+        if (kind == Kind::Response && !hasContentLength)
+        {
+            phase = Phase::CloseDelimitedBody;
+            return true;
         }
 
         if (bodyRemaining > MaxBodyBytes)

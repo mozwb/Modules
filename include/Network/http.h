@@ -80,7 +80,8 @@ namespace X_Y
         Error
     };
 
-    // 一个状态机，两个方向。TCP 是流：Feed 可以喂半个消息；支持 Content-Length 和 chunked body。
+    // 一个状态机，两个方向。TCP 是流：Feed 可以喂半个消息；响应支持 Content-Length、
+    // chunked body，以及以连接关闭作为结束标记的 body。
     // 一次只处理一个消息，Complete 之后多来的字节不解析（不做 keep-alive）。
     class HttpParser
     {
@@ -98,6 +99,8 @@ namespace X_Y
 
         HttpParseStatus Feed(const void *data, std::size_t size);
         HttpParseStatus Feed(const Buffer &buffer);
+        // Call when the peer closes the stream; completes close-delimited responses.
+        HttpParseStatus EndOfInput();
 
         // Set before parsing a response to a HEAD request; Reset clears this flag.
         void SetResponseToHead(bool value = true) noexcept { responseToHead = value; }
@@ -109,11 +112,12 @@ namespace X_Y
         void Reset();
 
     private:
-        enum class Phase
+            enum class Phase
         {
             StartLine,
             Headers,
             Body,
+            CloseDelimitedBody,
             ChunkSize,
             ChunkData,
             ChunkDataCrlf,
