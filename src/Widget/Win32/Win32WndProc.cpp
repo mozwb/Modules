@@ -46,7 +46,7 @@ namespace X_Y::Win32
             pThis = (BaseWin *)GetWindowLongPtr(hwnd, GWLP_USERDATA);
         }
 
-        // 3. WM_PAINT：创建 Canvas 后通过虚函数 OnPaint 回调
+        // 3. WM_PAINT：按宿主当前后端选择 Canvas 或原生绘制目标
 
         if (msg == WM_PAINT && pThis)
         {
@@ -67,10 +67,17 @@ namespace X_Y::Win32
 
             // 关键修正：CanvasImplSoftware 接受的是 HWND，而不是 HDC。
             // 若把 HDC 传给它，Flush() 里会拿到错误的窗口句柄，导致上屏失败，窗口停留白屏。
-            Canvas canvas(w, h, (void *)hwnd);
-            pThis->OnPaint(&canvas);
-            // 双缓冲：把内存位图一次性上屏
-            canvas.Flush();
+            if (pThis->RequiresCanvasForPaint())
+            {
+                Canvas canvas(w, h, (void *)hwnd);
+                pThis->OnPaint(&canvas);
+                // 双缓冲：把内存位图一次性上屏
+                canvas.Flush();
+            }
+            else
+            {
+                pThis->OnPaint(nullptr);
+            }
 
             EndPaint(hwnd, &ps);
             return 0;

@@ -51,6 +51,7 @@ namespace X_Y
     {
         // ── 判断 ──
         bool starts_with(const std::string &s, const std::string &prefix);
+        bool starts_with_ignore_case(std::string_view text, std::string_view prefix);
         bool ends_with(const std::string &s, const std::string &suffix);
         bool contains(const std::string &s, const std::string &substr);
         bool equals_ignore_case(const std::string &s1, const std::string &s2);

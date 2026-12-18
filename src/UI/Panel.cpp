@@ -1,6 +1,9 @@
 #include "UI/Panel/Panel.h"
+#include "UI/DrawList.h"
 #include "../UiCore/UINode.h"
 #include <algorithm>
+#include <stdexcept>
+#include <utility>
 
 namespace X_Y
 {
@@ -35,6 +38,8 @@ namespace X_Y
         m_W = w;
         m_H = h;
         OnLayout();
+        for (const auto &component : m_Components)
+            component->ClearDirtyFlags(ComponentDirty::Layout);
     }
 
     void Panel::GetLayoutRect(int &x, int &y, int &w, int &h) const
@@ -63,9 +68,15 @@ namespace X_Y
         // ⚠️ 顺序：先断借用指针，再释放。
         //    否则若 comp 恰好是焦点/拖拽目标，释放后它们就成悬空指针了。
         if (m_FocusedComponent == comp)
+        {
+            comp->SetFocused(false);
             m_FocusedComponent = nullptr;
+        }
+        if (m_HoveredComponent == comp)
+            ClearPointerHover();
         if (m_DragTarget == comp)
         {
+            comp->CancelPointerInteraction();
             m_DragTarget = nullptr;
             m_DragTargetVisible = false;
         }
@@ -80,8 +91,14 @@ namespace X_Y
     void Panel::ClearComponents()
     {
         // 全部释放；借用指针一律清空（指向的组件都没了）
+        if (m_FocusedComponent)
+            m_FocusedComponent->SetFocused(false);
+        ClearPointerHover();
+        if (m_DragTarget)
+            m_DragTarget->CancelPointerInteraction();
         m_Components.clear();
         m_FocusedComponent = nullptr;
+        m_HoveredComponent = nullptr;
         m_DragTarget = nullptr;
         m_DragTargetVisible = false;
     }
@@ -103,6 +120,8 @@ namespace X_Y
 
     void Panel::SetFocusedComponent(Component *comp)
     {
+        if (comp && (!comp->IsFocusable() || !comp->IsEnabled() || !comp->IsVisible()))
+            comp = nullptr;
         if (m_FocusedComponent == comp)
             return;
 
@@ -114,13 +133,38 @@ namespace X_Y
         RequestRepaint();
     }
 
+    void Panel::ClearPointerHover()
+    {
+        if (!m_HoveredComponent)
+            return;
+
+        Component *hovered = m_HoveredComponent;
+        m_HoveredComponent = nullptr;
+        hovered->ClearHoverState();
+    }
+
     // ── 输入命中路由：把事件对象下传给命中的组件（z 序），支持 Handled 冒泡 ──
     // ★ 几何来源：View(*this) / View(*comp)，与 Panel::OnPaint 共用同一份描述。
     void Panel::OnInput(UIInputEvent &e)
     {
+        EnsureLayout();
+
         // 鼠标类事件：命中组件，下传
         if (auto *me = dynamic_cast<UIMouseEvent *>(&e))
         {
+            Component *hovered = HitTest(e.x, e.y);
+            if (hovered != m_HoveredComponent)
+            {
+                ClearPointerHover();
+                m_HoveredComponent = hovered;
+                if (m_HoveredComponent)
+                {
+                    m_HoveredComponent->SetHovered(true);
+                    m_HoveredComponent->NotifyPointerEnter();
+                }
+
+            }
+
             // 持续交互（拖滑块/press 后 move/up）：优先交给 m_DragTarget
             Component *target = (m_DragTarget && m_DragTargetVisible) ? m_DragTarget : nullptr;
             if (!target)
@@ -146,7 +190,7 @@ namespace X_Y
                 // （不再手写 e.x -= cx / e.y -= cy）
                 const UINodeView cv = View(*target);
                 ToLocal(cv, e.x, e.y);
-                target->OnInput(e);
+                target->DispatchInput(e);
                 ToParent(cv, e.x, e.y); // 还原成 Panel 局部，供上层保持视角
             }
             else if (me->action == MouseAction::Press)
@@ -159,12 +203,32 @@ namespace X_Y
         // 键盘焦点：喂给被聚焦的组件
         if (auto *ke = dynamic_cast<UIKeyEvent *>(&e))
         {
+            if (!ke->isChar && ke->key == Input::Key::Tab)
+            {
+                FocusNext();
+                ke->Handled = true;
+                return;
+            }
             if (m_FocusedComponent)
             {
-                m_FocusedComponent->OnInput(e);
+                m_FocusedComponent->DispatchInput(e);
             }
             return;
         }
+    }
+
+    void Panel::EnsureLayout()
+    {
+        const bool needsLayout = std::any_of(
+            m_Components.begin(), m_Components.end(),
+            [](const std::unique_ptr<Component> &component)
+            { return component->IsDirty(ComponentDirty::Layout); });
+        if (!needsLayout)
+            return;
+
+        OnLayout();
+        for (const auto &component : m_Components)
+            component->ClearDirtyFlags(ComponentDirty::Layout);
     }
 
     // Panel 把自己这棵树画到 canvas 上。
@@ -174,6 +238,8 @@ namespace X_Y
     //   共用同一份节点描述（绘制与路由同构）。
     void Panel::OnPaint(Canvas &canvas)
     {
+        EnsureLayout();
+
         const UINodeView panelView = View(*this);
 
         // 外层裁剪：整个 Panel 的内容不许画到自己矩形之外。
@@ -199,6 +265,28 @@ namespace X_Y
         canvas.ResetClip();
     }
 
+    void Panel::BuildDrawList(DrawList &drawList)
+    {
+        EnsureLayout();
+
+        DrawList generated;
+        generated.PushClip(X_Y::Rect{0, 0, m_W, m_H});
+        for (const auto &component : m_Components)
+        {
+            if (!component->IsVisible())
+                continue;
+
+            const UINodeView view = View(*component);
+            generated.PushClip(view.self);
+            if (!component->BuildDrawList(generated))
+                throw std::logic_error("A Panel component does not support DrawList output");
+            generated.PopClip();
+        }
+        generated.PopClip();
+        generated.Validate();
+        drawList.Append(std::move(generated));
+    }
+
     void Panel::FocusNext()
     {
         // 简易 tab 顺序：按添加顺序找下一个可见组件
@@ -217,7 +305,7 @@ namespace X_Y
         for (int k = 0; k < n; ++k)
         {
             Component *c = m_Components[(start + k) % n].get();
-            if (c->IsVisible())
+            if (c->IsVisible() && c->IsEnabled() && c->IsFocusable())
             {
                 SetFocusedComponent(c);
                 return;

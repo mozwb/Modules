@@ -30,7 +30,7 @@ namespace X_Y
             m_ViewportOffset = 0;
             const uint64_t rowCount = (m_Data.Size + kBytesPerRow - 1) / kBytesPerRow;
             const int contentHeight = kHeaderHeight + static_cast<int>(rowCount) * kRowHeight;
-            SetRect(GetX(), GetY(), GetWidth(), std::max(kHeaderHeight, contentHeight));
+            SetPreferredHeight(std::max(kHeaderHeight, contentHeight));
             return true;
         }
 
@@ -39,7 +39,7 @@ namespace X_Y
             m_File = XPath();
             m_Data.Release();
             m_ViewportOffset = 0;
-            SetRect(GetX(), GetY(), GetWidth(), kHeaderHeight);
+            SetPreferredHeight(kHeaderHeight);
         }
 
         int GetScrollStep() const override { return kRowHeight; }
@@ -178,7 +178,7 @@ namespace X_Y
         const std::size_t index = m_Files.size() - 1;
         auto tab = std::make_unique<Button>();
         tab->SetText(path.getName().c_str());
-        tab->SetRect(0, 0, 180, kFileBarHeight);
+        tab->SetPreferredSize(180, kFileBarHeight);
         tab->SetRounded(true);
         tab->SetCloseable(true);
         tab->SetBgColor(0xFF29313A);
@@ -289,8 +289,8 @@ namespace X_Y
         const int width = GetWidth();
         const int height = GetHeight();
         const int barHeight = std::min(kFileBarHeight, std::max(0, height));
-        m_FileBar->SetRect(0, 0, width, barHeight);
-        m_ScrollArea->SetRect(0, barHeight, width, std::max(0, height - barHeight));
+        m_FileBar->SetLayoutRect(0, 0, width, barHeight);
+        m_ScrollArea->SetLayoutRect(0, barHeight, width, std::max(0, height - barHeight));
     }
 
     void HexViewer::OnPaint(Canvas &canvas)

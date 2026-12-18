@@ -61,7 +61,7 @@ namespace
     protected:
         void OnLayout() override
         {
-            m_Label->SetRect(0, 0, m_W, m_H);
+            m_Label->SetLayoutRect(0, 0, m_W, m_H);
         }
 
     private:

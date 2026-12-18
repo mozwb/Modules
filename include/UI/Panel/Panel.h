@@ -12,19 +12,21 @@
 namespace X_Y
 {
 
+    class DrawList;
+
     // ─────────────────────────────────────────────────────────────
     // Panel — 纯逻辑内容单元（无 HWND、无 XWidget）
     //
     // Panel 是 UI 解耦后的最小自洽内容：一棵组件树 + 它占哪块矩形 + 怎么画 +
     // 怎么把"宿主转来的输入"路由给命中的组件。
     // 它【完全不知道】宿主是谁（独立窗口 / Dock 面板 / 离屏），只认：
-    //   - 宿主给的一张 Canvas&             → OnPaint(canvas)
+    //   - 宿主给一份 DrawList              → BuildDrawList(drawList)
     //   - 宿主给的布局矩形                 → SetLayoutRect(x,y,w,h)
     //   - 宿主注入的重绘回调               → SetHostRepaint(cb)
     //   - 命中路由下传的事件对象           → OnInput(UIInputEvent&)
     //
     // 宿主责任（三脚架）：
-    //   1. OnPaint 里调 panel->OnPaint(canvas)
+    //   1. DrawList 中追加 panel 的绘制命令
     //   2. 尺寸变化时 panel->SetLayoutRect(...)
     //   3. 命中路由(壳→DockLayout→Dock)把事件对象喂进来 → 本 Panel 内部继续
     //      命中组件并下传
@@ -86,12 +88,16 @@ namespace X_Y
                 m_HostRepaint();
         }
 
-        // ── 绘制：宿主递给一张画布，我把我这整棵树画上去 ──
+        // Legacy Canvas entry point. New hosts use BuildDrawList.
         virtual void OnPaint(Canvas &canvas);
+        // The host's render path; throws if a visible child has no DrawList support.
+        void BuildDrawList(DrawList &drawList);
 
         // ── 输入（命中路由入口）：e.x/e.y 为相对本 Panel 的局部坐标。
         //    内部命中 m_Components（z 序），把事件对象下传给命中的组件。
         virtual void OnInput(UIInputEvent &e);
+        // Clear this Panel's hovered component and any nested hover state.
+        void ClearPointerHover();
 
         // 文件拖拽由窗口 BaseWin 产生，这里只接收已路由到本面板的语义事件。
         virtual void OnFileDragEnter(const std::vector<XPath> &files, int x, int y)
@@ -122,6 +128,7 @@ namespace X_Y
     protected:
         // 宿主调整 Panel 区域后立即布局子组件，保证首个输入事件也能命中。
         virtual void OnLayout() {}
+        void EnsureLayout();
 
         // 命中测试：相对本 Panel 坐标(x,y) → 命中组件（z 序上→下，rbegin 反向）
         Component *HitTest(int x, int y);
@@ -136,6 +143,7 @@ namespace X_Y
 
         // ── 借用指针（不拥有，但必须随组件移除而断链，见文件头说明）──
         Component *m_FocusedComponent = nullptr; // 键盘焦点
+        Component *m_HoveredComponent = nullptr; // 当前鼠标命中
         Component *m_DragTarget = nullptr;       // 持续交互目标（拖滑块等）
         bool m_DragTargetVisible = false;
     };

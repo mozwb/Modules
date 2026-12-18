@@ -3,13 +3,59 @@
 namespace X_Y
 {
 
+    void ScrollArea::SetContent(Component *content)
+    {
+        if (m_Content == content)
+            return;
+
+        if (m_HoveredContent)
+        {
+            Component *hovered = m_HoveredContent;
+            m_HoveredContent = nullptr;
+            hovered->ClearHoverState();
+        }
+        if (m_Content)
+        {
+            m_Content->SetRepaintCallback({});
+            m_Content->SetFocused(false);
+            m_Content->CancelPointerInteraction();
+        }
+
+        m_Content = content;
+        if (m_Content)
+            m_Content->SetRepaintCallback([this]()
+                                          { RequestRepaint(); });
+    }
+
+    int ScrollArea::GetContentHeight() const
+    {
+        return m_Content ? m_Content->GetPreferredHeight() : 0;
+    }
+
+    void ScrollArea::LayoutContent()
+    {
+        if (!m_Content)
+            return;
+        m_Content->SetLayoutRect(0, 0, GetViewWidth(), GetContentHeight());
+        m_Content->ClearDirtyFlags(ComponentDirty::Layout);
+    }
+
+    void ScrollArea::ClearHoverState()
+    {
+        Component *hovered = m_HoveredContent;
+        m_HoveredContent = nullptr;
+        if (hovered)
+            hovered->ClearHoverState();
+        Component::ClearHoverState();
+    }
+
     void ScrollArea::ClampOffset()
     {
         if (m_ScrollOffset < 0)
             m_ScrollOffset = 0;
         if (m_Content)
         {
-            int maxOffset = m_Content->GetHeight() - GetHeight();
+            int maxOffset = GetContentHeight() - GetHeight();
             if (maxOffset < 0)
                 maxOffset = 0;
             if (m_ScrollOffset > maxOffset)
@@ -29,7 +75,7 @@ namespace X_Y
     {
         if (!m_Content)
             return false;
-        return m_Content->GetHeight() > GetHeight();
+        return GetContentHeight() > GetHeight();
     }
 
     // 滑块矩形（ScrollArea 局部坐标）：右侧 kScrollbarWidth 宽，y/h 为局部值
@@ -38,7 +84,7 @@ namespace X_Y
     {
 
         int viewH = GetHeight();
-        int contentH = m_Content ? m_Content->GetHeight() : 0;
+        int contentH = GetContentHeight();
 
         if (contentH <= viewH)
         {
@@ -79,8 +125,8 @@ namespace X_Y
         if (!m_Content)
             return;
 
+        ClampOffset();
         const int w = GetWidth(), h = GetHeight();
-        const int viewW = GetViewWidth();
 
         // 内容裁到可视区（本组件局部坐标）
         canvas.SetClip(0, 0, w, h);
@@ -90,7 +136,7 @@ namespace X_Y
         canvas.PushOrigin(0, -m_ScrollOffset);
 
         // 通知内容本次可视范围（供支持可视裁剪的内容如 ListBox 只画可视行）
-        m_Content->SetRect(0, 0, viewW, m_Content->GetHeight());
+        LayoutContent();
         m_Content->SetViewport(m_ScrollOffset, h);
         m_Content->OnPaint(canvas);
 
@@ -103,11 +149,14 @@ namespace X_Y
     // ── 输入（统一入口）：滚轮 / 滑块拖动 / 内容滚动转发 ──
     void ScrollArea::OnInput(UIInputEvent &e)
     {
+        ClampOffset();
+        LayoutContent();
+
         // 键盘：下传给内容（若内容聚焦）
         if (auto *ke = dynamic_cast<UIKeyEvent *>(&e))
         {
             if (m_Content && m_Content->IsVisible() && m_Content->IsFocused())
-                m_Content->OnInput(e);
+                m_Content->DispatchInput(e);
             return;
         }
 
@@ -118,13 +167,33 @@ namespace X_Y
         const int localX = e.x;
         const int localY = e.y;
 
+        Component *hovered =
+            m_Content && m_Content->IsVisible() &&
+                    localX >= 0 && localX < GetViewWidth() &&
+                    localY >= 0 && localY < GetHeight()
+                ? m_Content
+                : nullptr;
+        if (hovered != m_HoveredContent)
+        {
+            Component *previous = m_HoveredContent;
+            m_HoveredContent = nullptr;
+            if (previous)
+                previous->ClearHoverState();
+            m_HoveredContent = hovered;
+            if (m_HoveredContent)
+            {
+                m_HoveredContent->SetHovered(true);
+                m_HoveredContent->NotifyPointerEnter();
+            }
+        }
+
         // 滚轮：内容滚动
         if (me->action == MouseAction::Scroll)
         {
             if (m_Content && m_Content->IsVisible() && localX < GetWidth() - kScrollbarHitWidth)
             {
                 // 给内容自己先处理（如列表按行滚）；未处理再自己卷
-                m_Content->OnInput(e);
+                m_Content->DispatchInput(e);
                 if (!e.Handled)
                     Scroll((float)me->scrollDelta);
             }
@@ -166,7 +235,7 @@ namespace X_Y
             {
                 m_Content->SetFocused(true);
                 e.y = localY + m_ScrollOffset;
-                m_Content->OnInput(e);
+                m_Content->DispatchInput(e);
                 e.y = localY; // 还原
             }
             return;
@@ -177,7 +246,7 @@ namespace X_Y
             if (m_DraggingThumb)
             {
                 int viewH = GetHeight();
-                int contentH = m_Content ? m_Content->GetHeight() : 0;
+                int contentH = GetContentHeight();
                 if (contentH <= viewH)
                     return;
                 int thumbH;
@@ -198,7 +267,7 @@ namespace X_Y
             if (m_Content && m_Content->IsVisible())
             {
                 e.y = localY + m_ScrollOffset;
-                m_Content->OnInput(e);
+                m_Content->DispatchInput(e);
                 e.y = localY;
             }
             return;
@@ -214,7 +283,7 @@ namespace X_Y
             if (m_Content && m_Content->IsVisible())
             {
                 e.y = localY + m_ScrollOffset;
-                m_Content->OnInput(e);
+                m_Content->DispatchInput(e);
                 e.y = localY;
             }
             return;

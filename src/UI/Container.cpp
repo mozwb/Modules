@@ -1,10 +1,14 @@
 #include "../Container/Container.h"
 #include "../DockLayout/DockLayout.h"
+#include "UI/CanvasDrawListRenderer.h"
 #include "UI/dock/Dock.h"
+#include "UI/DrawList.h"
+#include "UI/DrawListRenderer.h"
 #include "../UiCore/UIEvent.h"
 #include "Widget/Movement/MouseMovement.h"
 #include "Widget/Movement/KeyMovement.h"
 #include "Widget/EventHelpers.h"
+#include <stdexcept>
 
 namespace X_Y
 {
@@ -19,6 +23,8 @@ namespace X_Y
     Container::Container(XWidget *parent, StorageTag storage)
         : XWidget(parent, storage)
     {
+        m_DrawListRenderer = std::make_unique<CanvasDrawListRenderer>();
+
         // ⚠️ 坐标契约（改鼠标事件前必读）：
         //   所有鼠标 Movement（Pressed/Moved/Released/Scrolled）的 GetX/GetY
         //   必须携带【物理客户区坐标】。壳在这里统一做唯一一次
@@ -74,6 +80,7 @@ namespace X_Y
             const auto &mb = dynamic_cast<const MouseButtonReleased &>(e);
             UIMouseEvent uie;
             uie.action = MouseAction::Release;
+            uie.button = static_cast<Input::MouseCode>(mb.GetMouseButton());
             uie.x = static_cast<int>(mb.GetX());
             uie.y = static_cast<int>(mb.GetY());
             ClientPhysicalToLogical(uie.x, uie.y);
@@ -222,15 +229,57 @@ namespace X_Y
 
     void Container::OnPaint(Canvas *canvas)
     {
-        if (!canvas)
-            return;
+        DrawList drawList;
         if (m_Layout)
         {
-            m_Layout->OnPaint(*canvas);
-            return;
+            m_Layout->BuildDrawList(drawList);
         }
-        // 无内容：清默认背景
-        canvas->Clear(0xFF202124);
+        else
+        {
+            drawList.FillRect(
+                {0, 0, static_cast<int>(get_width()),
+                 static_cast<int>(get_height())},
+                0xFF202124);
+        }
+
+        const int width = static_cast<int>(get_width());
+        const int height = static_cast<int>(get_height());
+        float scale = 1.0f;
+        if (canvas)
+        {
+            scale = canvas->GetScale();
+        }
+        else if (width > 0)
+        {
+            scale = static_cast<float>(GetActualWidthPhysical()) / width;
+        }
+
+        if (canvas)
+        {
+            const CanvasDrawListRenderContext context(
+                *canvas, GetNativeHandle(), width, height, scale);
+            m_DrawListRenderer->Render(drawList, context);
+        }
+        else
+        {
+            const DrawListRenderContext context(
+                GetNativeHandle(), width, height, scale);
+            m_DrawListRenderer->Render(drawList, context);
+        }
+    }
+
+    bool Container::RequiresCanvasForPaint() const
+    {
+        return m_DrawListRenderer->RequiresCanvas();
+    }
+
+    void Container::SetDrawListRenderer(
+        std::unique_ptr<DrawListRenderer> renderer)
+    {
+        if (!renderer)
+            throw std::invalid_argument("DrawList renderer must not be null");
+        m_DrawListRenderer = std::move(renderer);
+        RequestRepaint();
     }
 
     void Container::OnFileDragEnter(const std::vector<XPath> &files, int x, int y)

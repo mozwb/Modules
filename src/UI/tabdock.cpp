@@ -29,6 +29,7 @@ namespace X_Y
 
         if (mouse->action == MouseAction::Press && inTabBar)
         {
+            ClearPointerHover();
             m_DragPanel = nullptr;
             m_DraggingPanel = false;
             m_DragStartX = mouse->x;
@@ -122,8 +123,8 @@ namespace X_Y
         std::string title;
         std::unique_ptr<Panel> owned = DetachPanel(dragPanel, &title);
         ResetPanelDrag(); // 同上：所有权已转出，借用指针立刻清
-        if (owned)
-            target->AddPanel(std::move(owned), title); // 新主人接管
+        if (owned && target->AddPanel(std::move(owned), title))
+            layout->FocusDock(target);
     }
 
     void TabDock::ResetPanelDrag()

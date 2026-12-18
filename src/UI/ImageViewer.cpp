@@ -30,8 +30,8 @@ namespace X_Y
     {
         constexpr int statusHeight = 26;
         const int imageHeight = m_H > statusHeight ? m_H - statusHeight : 0;
-        m_ImageView->SetRect(0, 0, m_W, imageHeight);
-        m_Status->SetRect(0, imageHeight, m_W, m_H - imageHeight);
+        m_ImageView->SetLayoutRect(0, 0, m_W, imageHeight);
+        m_Status->SetLayoutRect(0, imageHeight, m_W, m_H - imageHeight);
     }
 
     void ImageViewer::OnPaint(Canvas &canvas)

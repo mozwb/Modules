@@ -116,6 +116,8 @@ namespace X_Y
         static bool IsXYWindow(void *hwnd);
 
         static BaseWin *GetWindowAt(int screenX, int screenY);
+        // Non-Canvas backends can opt out of Canvas creation and flush.
+        virtual bool RequiresCanvasForPaint() const { return true; }
         virtual void OnPaint(Canvas *canvas) {} // 平台绘制回调
 
     protected:

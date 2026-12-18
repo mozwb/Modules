@@ -26,7 +26,9 @@ namespace X_Y
         SelectionCallback OnSelected;
 
         void OnPaint(Canvas &canvas) override;
+        bool BuildDrawList(DrawList &drawList) override;
         void OnInput(UIInputEvent &e) override;
+        void ClearHoverState() override;
 
     private:
         static constexpr std::size_t npos = static_cast<std::size_t>(-1);
@@ -36,5 +38,7 @@ namespace X_Y
         std::vector<Component *> Components;
         std::size_t SelectedIndex = npos;
         int Gap = 0;
+        Component *HoveredComponent = nullptr;
+        Component *PressedComponent = nullptr;
     };
 }

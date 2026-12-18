@@ -1,7 +1,9 @@
 #include "../DockLayout/DockLayout.h"
 #include "../UiCore/UINode.h"
+#include "UI/DrawList.h"
 
 #include <algorithm>
+#include <utility>
 
 namespace X_Y
 {
@@ -230,6 +232,8 @@ namespace X_Y
 
         m_OwnedDocks.emplace_back(dock); // 登记所有权
         m_Docks.push_back(dock);         // 登记借用视图
+        if (!m_FocusedDock)
+            m_FocusedDock = dock;
 
         dock->SetDockLayout(this);
         dock->SetHostRepaint(m_HostRepaint);
@@ -269,10 +273,19 @@ namespace X_Y
         // 先摘掉借用指针，防止拖拽/悬停状态指向即将销毁的 Dock
         if (m_MouseCaptureDock == dock)
             m_MouseCaptureDock = nullptr;
+        if (m_HoveredDock == dock)
+        {
+            dock->ClearPointerHover();
+            m_HoveredDock = nullptr;
+        }
+        if (m_FocusedDock == dock)
+            m_FocusedDock = nullptr;
         if (m_FileDropPanel && dock->ContainsPanel(m_FileDropPanel))
             m_FileDropPanel = nullptr;
 
         m_Docks.erase(std::remove(m_Docks.begin(), m_Docks.end(), dock), m_Docks.end());
+        if (!m_FocusedDock && !m_Docks.empty())
+            m_FocusedDock = m_Docks.back();
 
         if (dock->GetDockLayout() == this)
             dock->SetDockLayout(nullptr);
@@ -434,6 +447,14 @@ namespace X_Y
         // 鼠标事件：优先拖分割线（语义化为 Press/Move/Release 状态机）
         if (me)
         {
+            Dock *hoveredDock = HitTestDock(e.x, e.y);
+            if (hoveredDock != m_HoveredDock)
+            {
+                if (m_HoveredDock)
+                    m_HoveredDock->ClearPointerHover();
+                m_HoveredDock = hoveredDock;
+            }
+
             if (me->action == MouseAction::Press)
             {
                 m_MouseCaptureDock = nullptr;
@@ -447,6 +468,7 @@ namespace X_Y
                     if (edge != InvalidBoundary &&
                         m_Boundaries[edge].status == BoundaryStatus::Movable)
                     {
+                        dock->ClearPointerHover();
                         m_DraggingBoundary = edge;
                         m_LastDragX = e.x;
                         m_LastDragY = e.y;
@@ -460,6 +482,7 @@ namespace X_Y
                 // ★ 逆序遍历：与 OnPaint 的绘制 z 序对齐（后画的在上层，命中优先）。
                 //   正序会让"画在最上面"的 Dock 反而最难命中（右侧/底部 Dock 吃不到事件）。
                 m_MouseCaptureDock = HitTestDock(e.x, e.y);
+                m_FocusedDock = m_MouseCaptureDock;
             }
             else if (me->action == MouseAction::Move)
             {
@@ -504,16 +527,11 @@ namespace X_Y
             }
         }
 
-        // 键盘事件：无坐标意义，下传给"有激活面板"的 dock（其 Panel 内部走焦点）
+        // 键盘事件：路由到最近一次获得指针焦点的 Dock。
         if (dynamic_cast<UIKeyEvent *>(&e))
         {
-            for (Dock *dock : m_Docks)
-            {
-                if (!dock || !dock->GetActivePanel())
-                    continue;
-                dock->RouteInput(e);
-                return;
-            }
+            if (m_FocusedDock && m_FocusedDock->GetActivePanel())
+                m_FocusedDock->RouteInput(e);
             return;
         }
 
@@ -570,6 +588,14 @@ namespace X_Y
         return nullptr;
     }
 
+    bool DockLayout::FocusDock(Dock *dock)
+    {
+        if (dock && std::find(m_Docks.begin(), m_Docks.end(), dock) == m_Docks.end())
+            return false;
+        m_FocusedDock = dock;
+        return true;
+    }
+
     // ── 绘制 ──
     // 坐标约定（写法乙）：DockLayout 画的是布局绝对坐标；遍历到某个 Dock 时
     // 压入它的位置，于是 Dock 内部（tab 栏、Panel、组件）全程按 (0,0) 起画。
@@ -624,6 +650,62 @@ namespace X_Y
                 canvas.FillRect(s, pos - lineW / 2, std::max(1, e - s), lineW, color);
             }
         }
+    }
+
+    void DockLayout::BuildDrawList(DrawList &drawList)
+    {
+        DrawList generated;
+        generated.FillRect(Rect{0, 0, m_LayoutW, m_LayoutH},
+                           m_BackgroundColor);
+
+        for (Dock *dock : m_Docks)
+        {
+            if (!dock)
+                continue;
+
+            const UINodeView view = View(*dock);
+            generated.PushTransform(view.self.x, view.self.y);
+            generated.PushClip(Rect{0, 0, view.self.w, view.self.h});
+            dock->BuildDrawList(generated);
+            generated.PopClip();
+            generated.PopTransform();
+        }
+
+        for (BoundaryId id = 0; id < m_Boundaries.size(); ++id)
+        {
+            const Boundary &boundary = m_Boundaries[id];
+            if (boundary.removed)
+                continue;
+
+            const int position = BoundaryPosition(id);
+            const int lineWidth = std::max(1, boundary.width);
+            float start = 0.0f;
+            float end = 1.0f;
+            GetBoundarySize(id, start, end);
+            const uint32_t color =
+                id == m_DraggingBoundary ? boundary.dragcolor : boundary.color;
+            if (boundary.orientation == BoundaryOrientation::Vertical)
+            {
+                const int top = static_cast<int>(start * m_LayoutH);
+                const int bottom = static_cast<int>(end * m_LayoutH);
+                generated.FillRect(
+                    Rect{position - lineWidth / 2, top, lineWidth,
+                         std::max(1, bottom - top)},
+                    color);
+            }
+            else
+            {
+                const int left = static_cast<int>(start * m_LayoutW);
+                const int right = static_cast<int>(end * m_LayoutW);
+                generated.FillRect(
+                    Rect{left, position - lineWidth / 2,
+                         std::max(1, right - left), lineWidth},
+                    color);
+            }
+        }
+
+        generated.Validate();
+        drawList.Append(std::move(generated));
     }
 
 } // namespace X_Y

@@ -11,6 +11,7 @@ namespace X_Y
     class Panel;
     class Dock;
     class DockLayout;
+    class DrawListRenderer;
 
     // Container — 壳（ShellWidget）：一个带 HWND 的窗口，统一持有 DockLayout。
     //
@@ -21,7 +22,7 @@ namespace X_Y
     // 两者只是 DockLayout 里装了多少内容的差别，Container 永远是同一个壳。
     //
     // Container 只干三件事（壳的职责）：
-    //   1. 提供 Canvas（XWidget 自带）→ 转给 DockLayout::OnPaint
+    //   1. 生成 DockLayout 的 DrawList → 交给当前窗口配置的渲染后端
     //   2. 提供尺寸（客户区）→ DockLayout::SetActiveSize
     //   3. 转发输入（Movement）→ 转布局坐标 → DockLayout::OnMouse*
     //
@@ -57,6 +58,9 @@ namespace X_Y
 
         DockLayout *GetDockLayout() const { return m_Layout.get(); }
 
+        // The renderer is owned by this host. Passing nullptr is rejected.
+        void SetDrawListRenderer(std::unique_ptr<DrawListRenderer> renderer);
+
         // 让渡：把一个 Panel 交出去（拖进别的 Dock / 摘成独立窗）
         // ★ 返回 unique_ptr = 交出所有权；调用方拿到即拥有。
         //   若在接管前析构（早退/抛异常），Panel 会被正确释放，不会泄漏。
@@ -65,7 +69,8 @@ namespace X_Y
     protected:
         virtual Dock *CreateSinglePanelDock();
 
-        void OnPaint(Canvas *canvas) override; // 壳把画布交给 DockLayout
+        bool RequiresCanvasForPaint() const override;
+        void OnPaint(Canvas *canvas) override; // 壳构建 DrawList 并交给窗口后端
         void OnFileDragEnter(const std::vector<XPath> &files, int x, int y) override;
         void OnFileDragOver(const std::vector<XPath> &files, int x, int y) override;
         void OnFileDragLeave() override;
@@ -78,6 +83,7 @@ namespace X_Y
 
         // ★ 拥有：本壳唯一的布局。析构自动释放。
         std::unique_ptr<DockLayout> m_Layout;
+        std::unique_ptr<DrawListRenderer> m_DrawListRenderer;
     };
 
 } // namespace X_Y

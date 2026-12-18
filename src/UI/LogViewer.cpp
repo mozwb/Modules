@@ -500,7 +500,7 @@ namespace X_Y
         // 输入框：筛选标签条之下
         // 这里的w应该预留出来m_ScrollArea滑块的宽度
         const int tagHeight = m_TagRects.empty() ? 0 : m_TagRects.back().y + m_TagRects.back().h + 2;
-        m_TagStrip->SetRect(0, 0, w, tagHeight);
+        m_TagStrip->SetLayoutRect(0, 0, w, tagHeight);
         const int inputH = 22;
         const int gap = 2;
         int inputY = tagHeight + gap;
@@ -508,10 +508,10 @@ namespace X_Y
         // 日志区：占满剩余
         int panelY = inputY + inputH + gap;
         int panelH = std::max(0, h - panelY);
-        m_ScrollArea->SetRect(0, panelY, w, panelH);
+        m_ScrollArea->SetLayoutRect(0, panelY, w, panelH);
 
         w = m_ScrollArea->GetViewWidth();
-        m_KeywordInput->SetRect(0, inputY, w, inputH);
+        m_KeywordInput->SetLayoutRect(0, inputY, w, inputH);
     }
 
 }

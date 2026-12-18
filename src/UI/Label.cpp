@@ -1,4 +1,5 @@
 #include "UI/Component/Label.h"
+#include "UI/DrawList.h"
 #include "Widget/FontLibrary.h"
 
 namespace X_Y {
@@ -8,6 +9,13 @@ namespace X_Y {
         canvas.FillRect(0, 0, GetWidth(), GetHeight(), m_BgColor);
         auto& font = FontLibrary::Instance().GetDefault();
         canvas.DrawText(font, 0, 0, m_Text.c_str(), m_Color);
+    }
+
+    bool Label::BuildDrawList(DrawList &drawList)
+    {
+        drawList.FillRect(Rect{GetX(), GetY(), GetWidth(), GetHeight()}, m_BgColor);
+        drawList.DrawText(GetX(), GetY(), m_Text, m_Color);
+        return true;
     }
 
 }

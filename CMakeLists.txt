@@ -73,6 +73,7 @@ set(XY_NETWORK_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/Network/SocketAddr.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/Network/http.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/Network/LocalAddresses.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/Network/spider.cpp"
 )
 if(WIN32)
     list(APPEND XY_NETWORK_SOURCES

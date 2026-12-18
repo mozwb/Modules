@@ -6,6 +6,21 @@ namespace X_Y::Utils
     {
         return s.size() >= prefix.size() && s.compare(0, prefix.size(), prefix) == 0;
     }
+    bool starts_with_ignore_case(std::string_view text, std::string_view prefix)
+    {
+        if (text.size() < prefix.size())
+            return false;
+
+        for (std::size_t i = 0; i < prefix.size(); ++i)
+        {
+            const auto textChar = static_cast<unsigned char>(text[i]);
+            const auto prefixChar = static_cast<unsigned char>(prefix[i]);
+            if (std::tolower(textChar) != std::tolower(prefixChar))
+                return false;
+        }
+        return true;
+    }
+
     bool ends_with(const std::string &s, const std::string &suffix)
     {
         if (s.size() < suffix.size())

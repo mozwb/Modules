@@ -12,6 +12,7 @@
 namespace X_Y
 {
     class DockLayout;
+    class DrawList;
 
     // ============================================================
     // 布局边界类型
@@ -63,7 +64,7 @@ namespace X_Y
     // Dock 不碰窗口（不再是 XWidget）。它持有:
     //   - 多个 Panel（tab 切换）
     //   - 4 个边界槽（DockBoundary）→ 由自己边界定位
-    //   - 绘制自己（tab 栏 + 激活 Panel）→ 画到宿主给的 Canvas&
+    //   - 绘制自己（tab 栏 + 激活 Panel）→ 追加到宿主提供的 DrawList
     // 所有窗口能力（Canvas/尺寸/鼠标）由外层宿主（Container 壳 → DockLayout）驱动。
     //
     // ── ⚠️ 所有权模型（2026-09-13 显式化，改代码前必读）──
@@ -193,8 +194,9 @@ namespace X_Y
         // 被动合并：本 Dock 变空后调用，沿 mergedBoundary 并回对侧邻居并删掉自己。
         void Merge();
 
-        // ── 绘制（宿主给画布）──
+        // Legacy Canvas entry point. New hosts use BuildDrawList.
         virtual void OnPaint(Canvas &canvas);
+        void BuildDrawList(DrawList &drawList);
 
         // ── 命中（宿主算好布局坐标后调用）──
         BoundaryId HitTestEdge(int x, int y, int thickness = 4) const;
@@ -202,6 +204,7 @@ namespace X_Y
 
         // ── 输入（事件对象下传）：命中 tab 栏→切 tab；否则下传给激活 Panel ──
         virtual void RouteInput(UIInputEvent &e);
+        void ClearPointerHover();
         bool CanAddPanel() const
         {
             return m_MaxPanelCount < 0 || (int)m_Panels.size() < m_MaxPanelCount;

@@ -246,12 +246,12 @@ namespace X_Y
 			m_H > controlsHeight + progressHeight + statusHeight
 									? m_H - controlsHeight - progressHeight - statusHeight
 									: 0;
-		m_VideoView->SetRect(0, 0, m_W, videoHeight);
-		m_PlayPauseButton->SetRect(0, videoHeight, 80, controlsHeight);
-		m_StopButton->SetRect(80, videoHeight, 80, controlsHeight);
-		m_ProgressBar->SetRect(
+		m_VideoView->SetLayoutRect(0, 0, m_W, videoHeight);
+		m_PlayPauseButton->SetLayoutRect(0, videoHeight, 80, controlsHeight);
+		m_StopButton->SetLayoutRect(80, videoHeight, 80, controlsHeight);
+		m_ProgressBar->SetLayoutRect(
 			0, videoHeight + controlsHeight, m_W, progressHeight);
-		m_Status->SetRect(
+		m_Status->SetLayoutRect(
 			0,
 			videoHeight + controlsHeight + progressHeight,
 			m_W,

@@ -12,6 +12,8 @@
 
 namespace X_Y
 {
+    class DrawList;
+
     // ============================================================
     // DockLayout — 纯逻辑的布局管理器（规划 Dock 布局，不再 XWidget）
     //
@@ -19,7 +21,7 @@ namespace X_Y
     //   - 持有全局一组 Boundary（分割线），Dock 用 4 槽引用来定位。
     //   - 持有 Dock 列表，RecalcLayout 里让每个 Dock 由自己边界换算矩形。
     //   - 提供拖分割线的纯逻辑驱动（OnMouse*），由壳(Container)喂坐标。
-    //   - 提供 OnPaint(Canvas&) 画背景 + 分割线 + 各 Dock。
+    //   - 提供 BuildDrawList() 组装背景 + 分割线 + 各 Dock。
     // 所有窗口能力（Canvas/尺寸/鼠标）由外层 Container 壳驱动，本类只算。
     //
     // ── ⚠️ 所有权模型（2026-09-13，改代码前必读）──
@@ -120,9 +122,11 @@ namespace X_Y
 
         // ── 全局激活面板（供壳转发输入 / 命中）──
         Panel *GetActivePanel() const;
+        bool FocusDock(Dock *dock);
 
-        // ── 绘制 ──
+        // Legacy Canvas entry point. New hosts use BuildDrawList.
         virtual void OnPaint(Canvas &canvas);
+        void BuildDrawList(DrawList &drawList);
 
     protected:
         bool IsValidBoundary(BoundaryId id) const;
@@ -144,6 +148,8 @@ namespace X_Y
         // ⚠️ 存【指针】而不是下标：早先用 `dock - m_Docks.front()` 算下标，
         //    依赖"dock 确实在 m_Docks 里"这个前提，脆弱且易错。
         Dock *m_MouseCaptureDock = nullptr;
+        Dock *m_FocusedDock = nullptr; // Keyboard input follows the last pressed Dock.
+        Dock *m_HoveredDock = nullptr; // Clears nested hover state when crossing Docks.
         Panel *m_FileDropPanel = nullptr;
 
         std::function<void()> m_HostRepaint;

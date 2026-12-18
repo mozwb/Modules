@@ -10,29 +10,14 @@ namespace X_Y
     public:
         ScrollArea() = default;
 
-        void SetContent(Component *content)
-        {
-            if (m_Content == content)
-                return;
-
-            if (m_Content)
-                m_Content->SetRepaintCallback({});
-
-            m_Content = content;
-            if (m_Content)
-                m_Content->SetRepaintCallback([this]()
-                                              { RequestRepaint(); });
-        }
+        void SetContent(Component *content);
         Component *GetContent() const { return m_Content; }
 
         void SetScrollOffset(int offset);
         int GetScrollOffset() const { return m_ScrollOffset; }
 
-        // 内容总高（换行/布局后算出的总高，由内容自治提供）
-        int GetContentHeight() const
-        {
-            return m_Content ? m_Content->GetHeight() : 0;
-        }
+        // 内容自然高度，由内容组件通过 PreferredHeight 提供；不等于视口高度。
+        int GetContentHeight() const;
 
         // 滚动一步的像素粒度（内容自治提供：列表=行高）
         int GetScrollStep() const
@@ -59,10 +44,11 @@ namespace X_Y
 
         // 输入（统一入口）：滚轮 / 滑块拖动 / 内容滚动转发
         void OnInput(UIInputEvent &e) override;
-
+        void ClearHoverState() override;
         void OnPaint(Canvas &canvas) override;
 
     private:
+        void LayoutContent();
         void ClampOffset();
         bool NeedsScrollbar() const;
         // 输出滑块矩形（ScrollArea 局部坐标）
@@ -70,6 +56,7 @@ namespace X_Y
         void DrawScrollbar(Canvas &canvas) const;
 
         Component *m_Content = nullptr;
+        Component *m_HoveredContent = nullptr;
         int m_ScrollOffset = 0;
         static constexpr int kScrollbarWidth = 8;
         static constexpr int kScrollbarHitWidth = 16;

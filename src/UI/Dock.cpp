@@ -1,5 +1,6 @@
 #include "../dock/Dock.h"
 #include "UI/DockLayout/DockLayout.h"
+#include "UI/DrawList.h"
 #include "Widget/FontLibrary.h"
 #include "../UiCore/UINode.h"
 #include <algorithm>
@@ -222,6 +223,12 @@ namespace X_Y
     }
 
     // ── 输入：命中 tab 栏切 tab；否则下传给激活 Panel ──
+    void Dock::ClearPointerHover()
+    {
+        if (Panel *panel = GetActivePanel())
+            panel->ClearPointerHover();
+    }
+
     void Dock::RouteInput(UIInputEvent &e)
     {
         // e.x/e.y 为 dock 内坐标（0,0 = dock 左上，由 DockLayout 平移好）
@@ -234,8 +241,9 @@ namespace X_Y
             //   绝不穿透到下面的 Panel（否则点 tab 会把点击也送给内容）。
             const bool inTabBar = (e.y >= 0 && e.y < m_MenuBarHeight &&
                                    e.x >= 0 && e.x < TabBarTotalWidth());
-            if (inTabBar)
+            if (inTabBar && !m_MouseCapturePanel)
             {
+                ClearPointerHover();
                 if (me->action == MouseAction::Press)
                 {
                     const int idx = TabIndexAt(e.x);
@@ -259,6 +267,9 @@ namespace X_Y
         Panel *p = m_MouseCapturePanel;
         if (!p)
             p = HitTestPanel(e.x, e.y);
+
+        if (!p)
+            ClearPointerHover();
 
         if (p)
         {
@@ -373,6 +384,7 @@ namespace X_Y
             return;
         if (m_ActiveIndex == idx)
             return;
+        ClearPointerHover();
         m_ActiveIndex = idx;
         ShowActivePanel();
         RequestRepaint();
@@ -496,6 +508,51 @@ namespace X_Y
         }
     }
 
+    void Dock::BuildDrawList(DrawList &drawList)
+    {
+        DrawList generated;
+        generated.FillRect(Rect{0, 0, m_W, m_H}, 0xFF232527);
+
+        Panel *active = GetActivePanel();
+        if (active)
+        {
+            const Rect &area = View(*this).content;
+            generated.PushTransform(area.x, area.y);
+            generated.PushClip(Rect{0, 0, area.w, area.h});
+            active->BuildDrawList(generated);
+            generated.PopClip();
+            generated.PopTransform();
+        }
+
+        const Font &font = FontLibrary::Instance().GetDefault();
+        for (int i = 0; i < static_cast<int>(m_Panels.size()); ++i)
+        {
+            const bool isActive = i == m_ActiveIndex;
+            const int tabX = i * kTabWidth;
+            generated.FillRect(Rect{tabX, 0, kTabWidth, m_MenuBarHeight},
+                               isActive ? 0xFF007ACC : 0xFF3E3E42);
+
+            const std::string &storedTitle = m_Panels[i].Title;
+            const std::string fallbackTitle = "Panel " + std::to_string(i + 1);
+            const std::string &title =
+                storedTitle.empty() ? fallbackTitle : storedTitle;
+            const int textWidth = font.MeasureText(title.c_str());
+            const int availableWidth = kTabWidth - 16;
+            const int textX = tabX + (textWidth <= availableWidth
+                                          ? (kTabWidth - textWidth) / 2
+                                          : 8);
+            const int textY = std::max(0, (m_MenuBarHeight - font.GetHeight()) / 2);
+
+            generated.PushClip(Rect{tabX, 0, kTabWidth, m_MenuBarHeight});
+            generated.DrawText(textX, textY, title,
+                               isActive ? 0xFFFFFFFF : 0xFFD6D6D6);
+            generated.PopClip();
+        }
+
+        generated.Validate();
+        drawList.Append(std::move(generated));
+    }
+
     // ════════════════════════════════════════════════════════════
     // 分屏 / 切割 / 合并 —— Dock 的"重新划分自己"职责
     // 思路（沿用砚台原设计）：一次切割 = 造一条共享分割线，新旧两侧各占一侧。
@@ -565,6 +622,7 @@ namespace X_Y
 
         // 入布局并重排。新 Dock 归布局所有（有父 Dock，宗族负责日后归还区域）。
         m_Layout->AddDock(newDock);
+        m_Layout->FocusDock(newDock);
         m_Layout->RecalcLayout();
         RequestRepaint();
         return newDock;

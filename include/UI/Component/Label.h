@@ -18,6 +18,7 @@ namespace X_Y
         uint32_t GetColor() const { return m_Color; }
 
         void OnPaint(Canvas &canvas) override;
+        bool BuildDrawList(DrawList &drawList) override;
 
         void SetBgColor(uint32_t color) { m_BgColor = color; }
 

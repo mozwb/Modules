@@ -243,7 +243,7 @@ namespace X_Y
 
     void ListBox::UpdateHeight()
     {
-        SetRect(GetX(), GetY(), GetWidth(), m_TotalLines * m_LineHeight);
+        SetPreferredHeight(m_TotalLines * m_LineHeight);
     }
 
     // ── 物理行 → 逻辑 item ──

@@ -1,10 +1,15 @@
 #include "Network/http.h"
+#include "Network/Endpoints.h"
 #include "Network/SocketHandle.h"
+#include "Network/spider.h"
+#include "Core/Core.h"
 
 #include <cstdlib>
+#include <exception>
 #include <iostream>
 #include <string>
 #include <string_view>
+#include <thread>
 
 namespace
 {
@@ -199,6 +204,112 @@ namespace
                     addresses.front().port == 5353,
                 "UDP resolver should preserve address family and requested port");
     }
+
+    void TestStartsWithIgnoreCase()
+    {
+        Require(Utils::starts_with_ignore_case("HTTP://example.com", "http://"),
+                "case-insensitive prefix comparison should ignore ASCII case");
+        Require(!Utils::starts_with_ignore_case("http:/example.com", "http://"),
+                "case-insensitive prefix comparison should reject a shorter prefix");
+        Require(Utils::starts_with_ignore_case("anything", ""),
+                "an empty prefix should match");
+    }
+
+    void TestSpiderGetBuildsRequestFromUrl()
+    {
+        StreamServer server;
+        const auto bindAddress = SocketAddr::Parse("127.0.0.1:0");
+        Require(bindAddress.has_value(), "test server address should parse");
+        Require(server.Listen(*bindAddress), "test server should listen");
+
+        const auto localAddress = server.GetLocalAddr();
+        Require(localAddress.has_value(), "test server should expose its bound address");
+
+        std::string receivedRequest;
+        std::exception_ptr serverError;
+        std::thread serverThread([&]
+        {
+            try
+            {
+                auto connection = server.Accept();
+                Require(connection.has_value(), "test server should accept the Spider connection");
+
+                char buffer[1024];
+                while (receivedRequest.find("\r\n\r\n") == std::string::npos)
+                {
+                    const std::size_t count = connection->ReceiveSome(buffer, sizeof(buffer));
+                    if (count == 0)
+                        break;
+                    receivedRequest.append(buffer, count);
+                }
+
+                const std::string wireResponse =
+                    "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
+                connection->SendAll(wireResponse.data(), wireResponse.size());
+            }
+            catch (...)
+            {
+                serverError = std::current_exception();
+            }
+        });
+
+        Response response;
+        try
+        {
+            Spider spider;
+            const std::string url =
+                "http://127.0.0.1:" + std::to_string(localAddress->port) +
+                "/page?q=1#section";
+            response = spider.Get(url);
+        }
+        catch (...)
+        {
+            server.Close();
+            serverThread.join();
+            throw;
+        }
+        serverThread.join();
+
+        if (serverError)
+            std::rethrow_exception(serverError);
+
+        Require(response.status == 200 && response.body.Size == 2,
+                "Spider should parse the local test response");
+        Require(receivedRequest.rfind("GET /page?q=1 HTTP/1.1\r\n", 0) == 0,
+                "Spider should send only the URL path and query, not the fragment");
+        Require(receivedRequest.find("Host: 127.0.0.1:" +
+                                         std::to_string(localAddress->port) +
+                                         "\r\n") != std::string::npos,
+                "Spider should set the Host header including an explicit port");
+        Require(receivedRequest.find("Connection: close\r\n") != std::string::npos,
+                "Spider should request connection close");
+    }
+
+    void TestSpiderRejectsUnsupportedUrls()
+    {
+        Spider spider;
+        const std::string_view urls[] = {
+            "https://example.com/",
+            "ftp://example.com/file",
+            "http://example.com:0/",
+            "http://example.com:65536/",
+            "http://example.com:not-a-port/",
+            "http:///missing-host"};
+
+        for (std::string_view url : urls)
+        {
+            bool rejected = false;
+            try
+            {
+                (void)spider.Get(url);
+            }
+            catch (const std::invalid_argument &)
+            {
+                rejected = true;
+            }
+            Require(rejected, "Spider should reject unsupported or malformed URLs");
+        }
+    }
 }
 
 int main()
@@ -210,5 +321,8 @@ int main()
     TestSerializerRejectsInvalidHeaders();
     TestTcpAddressResolution();
     TestUdpAddressResolution();
+    TestStartsWithIgnoreCase();
+    TestSpiderGetBuildsRequestFromUrl();
+    TestSpiderRejectsUnsupportedUrls();
     return 0;
 }
