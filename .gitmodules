@@ -7,3 +7,9 @@
 [submodule "vendor/FFmpeg"]
 	path = vendor/FFmpeg
 	url = https://github.com/FFmpeg/FFmpeg.git
+[submodule "vendor/lua"]
+	path = vendor/lua
+	url = https://github.com/lua/lua.git
+[submodule "vendor/sol2"]
+	path = vendor/sol2
+	url = https://github.com/ThePhD/sol2.git

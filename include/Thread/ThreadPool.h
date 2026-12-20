@@ -1,9 +1,7 @@
 #pragma once
 
-#include "Thread/ConditionVariable.h"
-#include "Thread/Thread.h"
-
 #include <cstddef>
+#include <condition_variable>
 #include <functional>
 #include <future>
 #include <memory>
@@ -64,7 +62,7 @@ namespace X_Y
             std::future<Result> result = task->get_future();
 
             {
-                LockGuard lock(m_Mutex);
+                std::lock_guard<std::mutex> lock(m_Mutex);
                 if (m_Stopping)
                     throw std::runtime_error("Cannot submit to a stopped ThreadPool");
 
@@ -72,7 +70,7 @@ namespace X_Y
                                 { (*task)(); });
             }
 
-            m_Condition.NotifyOne();
+            m_Condition.notify_one();
             return result;
         }
 
@@ -87,10 +85,10 @@ namespace X_Y
     private:
         void WorkerLoop();
 
-        mutable Mutex m_Mutex;
-        ConditionVariable m_Condition;
+        mutable std::mutex m_Mutex;
+        std::condition_variable m_Condition;
         std::queue<std::function<void()>> m_Tasks;
-        std::vector<Thread> m_Workers;
+        std::vector<std::jthread> m_Workers;
         bool m_Stopping = false;
         std::mutex m_ShutdownMutex;
 

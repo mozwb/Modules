@@ -17,8 +17,7 @@ namespace X_Y
         {
             for (std::size_t i = 0; i < workerCount; ++i)
             {
-                m_Workers.emplace_back();
-                m_Workers.back().Start([this](std::stop_token)
+                m_Workers.emplace_back([this](std::stop_token)
                 {
                     WorkerLoop();
                 });
@@ -43,18 +42,18 @@ namespace X_Y
 
         std::lock_guard<std::mutex> shutdownLock(m_ShutdownMutex);
         {
-            LockGuard lock(m_Mutex);
+            std::lock_guard<std::mutex> lock(m_Mutex);
             m_Stopping = true;
         }
-        m_Condition.NotifyAll();
+        m_Condition.notify_all();
 
-        for (Thread &worker : m_Workers)
-            worker.Join();
+        for (std::jthread &worker : m_Workers)
+            worker.join();
     }
 
     bool ThreadPool::IsShutdown() const
     {
-        LockGuard lock(m_Mutex);
+        std::lock_guard<std::mutex> lock(m_Mutex);
         return m_Stopping;
     }
 
@@ -65,8 +64,8 @@ namespace X_Y
         {
             std::function<void()> task;
             {
-                UniqueLock lock(m_Mutex);
-                m_Condition.Wait(lock, [this] { return m_Stopping || !m_Tasks.empty(); });
+                std::unique_lock<std::mutex> lock(m_Mutex);
+                m_Condition.wait(lock, [this] { return m_Stopping || !m_Tasks.empty(); });
                 if (m_Tasks.empty())
                 {
                     s_CurrentPool = nullptr;

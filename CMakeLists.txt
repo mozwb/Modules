@@ -66,6 +66,8 @@ target_include_directories(Timer PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
 )
 
+
+
 set(XY_NETWORK_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/Network/Endpoints.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/Network/IoContext.cpp"
@@ -106,6 +108,61 @@ endif()
 
 
 
+file(GLOB XY_LUA_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/vendor/lua/*.c")
+list(FILTER XY_LUA_SOURCES EXCLUDE REGEX "/(lua|ltests|onelua)\\.c$")
+add_library(lua54 STATIC ${XY_LUA_SOURCES})
+target_include_directories(lua54 PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/vendor/lua"
+)
+if(UNIX)
+    target_link_libraries(lua54 PUBLIC m ${CMAKE_DL_LIBS})
+endif()
+
+add_library(Lua STATIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/Lua/LuaVM.cpp"
+)
+target_include_directories(Lua PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/vendor/sol2/include"
+)
+target_link_libraries(Lua PUBLIC lua54)
+
+
+
+
+
+add_library(Process STATIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/Terminal/Process.cpp"
+)
+if(WIN32)
+    target_sources(Process PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/Terminal/Win32/ProcessWin32.cpp"
+    )
+else()
+    target_sources(Process PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/Terminal/Posix/ProcessPosix.cpp"
+    )
+endif()
+target_include_directories(Process PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/include"
+)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 if(BUILD_TESTING)
     add_executable(NetworkHttpTests tests/NetworkHttpTests.cpp)
     target_link_libraries(NetworkHttpTests PRIVATE Network)
@@ -127,4 +184,11 @@ if(BUILD_TESTING)
         target_compile_options(NetworkProxyProtocolTests PRIVATE /EHsc)
     endif()
     add_test(NAME NetworkProxyProtocolTests COMMAND NetworkProxyProtocolTests)
+
+    add_executable(LuaTests tests/LuaTests.cpp)
+    target_link_libraries(LuaTests PRIVATE Lua)
+    if(MSVC)
+        target_compile_options(LuaTests PRIVATE /EHsc)
+    endif()
+    add_test(NAME LuaTests COMMAND LuaTests)
 endif()

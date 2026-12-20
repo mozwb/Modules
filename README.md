@@ -45,42 +45,7 @@ Modules
 ```
 ---
 
-## Thread
-
-`Thread` 基于 C++20 `std::jthread`。线程任务可以接收 `std::stop_token` 并主动检查停止请求；
-销毁线程对象会请求停止并等待线程结束，因此任务应及时响应停止请求。线程对象不可复制，
-需要时可以移动。
-
-```cpp
-#include <Thread/Thread.h>
-#include <Thread/Mutex.h>
-#include <Thread/ConditionVariable.h>
-
-using namespace X_Y;
-
-Mutex mutex;
-ConditionVariable condition;
-bool ready = false;
-
-Thread worker;
-worker.Start([&](std::stop_token)
-{
-    UniqueLock lock(mutex);
-    condition.Wait(lock, [&] { return ready; });
-});
-
-{
-    LockGuard lock(mutex);
-    ready = true;
-}
-condition.NotifyOne();
-worker.Join();
-```
-
-`LockGuard` 用于短作用域自动加锁/解锁；条件变量等待使用 `UniqueLock`，并且必须提供谓词，
-以正确处理虚假唤醒。`WaitFor` 可用于带超时的谓词等待。
-
-### ThreadPool
+## ThreadPool
 
 线程池使用固定数量的工作线程和 FIFO 队列。`Submit` 接受可调用对象及其参数，返回 `std::future`；
 通过 `get()` 取得返回值，或重新抛出任务中的异常。构造时工作线程数为 `0` 会使用硬件并发数，
@@ -98,6 +63,9 @@ pool.Shutdown();
 `Shutdown()` 会拒绝后续任务，执行完已排队的任务后等待所有工作线程退出；析构时也会自动关闭。
 不要从该线程池自己的任务中调用 `Shutdown()`，也不要在池内任务中等待一个必须由同一线程池执行的
 后续任务，否则可能发生死锁。
+
+`Thread`、`Mutex`、`ConditionVariable` 这三个薄封装已经移除：新代码直接用标准库
+`std::jthread`、`std::mutex`、`std::condition_variable`。`Thread` 模块现在只保留 `ThreadPool`。
 
 ## Network
 
@@ -253,3 +221,23 @@ logger.DisableAsync();
 专用消费者线程不占用通用线程池的工作线程。队列当前不设上限。异步日志器会持有每条记录所需设备的
 共享引用，因此排队期间调用 `clear()` 或 `remove()` 不会提前销毁仍在使用的设备。程序退出前建议显式
 `Flush()`，以便等待输出并处理设备错误。
+
+## Lua
+
+`vendor/lua`（Lua 5.4.9）和 `vendor/sol2`（sol2 3.5.0）都是 git 子模块。`Lua` 模块提供一个最小的
+`X_Y::LuaVM` 封装：
+
+```cpp
+#include "Lua/LuaVM.h"
+
+X_Y::LuaVM vm;
+std::string error;
+vm.SetFunction("xy_add", [](int a, int b) { return a + b; });
+if (!vm.RunString("assert(xy_add(20, 22) == 42)", error))
+    std::cerr << error << '\n';
+```
+
+- `RunString` / `RunFile` 返回 `bool`，错误写进 `error`，脚本报错后 VM 仍可继续使用；
+- `SetFunction` 用 sol2 注册 C++ lambda / 函数；
+- `State()` 返回 `sol::state&`，可用 `new_usertype` 暴露 C++ 类型；
+- 对应测试：`LuaTests`。
