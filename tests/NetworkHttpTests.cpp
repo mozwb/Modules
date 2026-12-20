@@ -187,6 +187,23 @@ namespace
         Require(rejectedValue, "serializer should reject control characters in header values");
     }
 
+    void TestConnectAuthorityForm()
+    {
+        HttpParser parser(HttpParser::Kind::Request);
+        const std::string connect =
+            "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n";
+        Require(Feed(parser, connect) == HttpParseStatus::Complete,
+                "CONNECT with authority-form target should parse");
+        Require(parser.GetRequest().method == HttpMethod::Connect,
+                "CONNECT method should be recognised");
+        Require(parser.GetRequest().target == "example.com:443",
+                "CONNECT authority-form target should be preserved");
+
+        HttpParser getParser(HttpParser::Kind::Request);
+        Require(Feed(getParser, "GET example.com:443 HTTP/1.1\r\n\r\n") == HttpParseStatus::Error,
+                "non-CONNECT methods must still reject authority-form targets");
+    }
+
     void TestTcpAddressResolution()
     {
         const std::vector<SocketAddr> addresses = ResolveTcpAddresses("127.0.0.1", 8080);
@@ -319,6 +336,7 @@ int main()
     TestMalformedMessages();
     TestResponsesWithoutBody();
     TestSerializerRejectsInvalidHeaders();
+    TestConnectAuthorityForm();
     TestTcpAddressResolution();
     TestUdpAddressResolution();
     TestStartsWithIgnoreCase();

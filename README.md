@@ -199,8 +199,42 @@ const auto flushed = outgoing.Flush(connection);
 if (flushed.status == X_Y::SocketIoStatus::Closed)
     connection.Close();
 else if (outgoing.Empty())
-    connection.UpdateInterest(X_Y::IoInterest::Read);
+connection.UpdateInterest(X_Y::IoInterest::Read);
 ```
+
+### Relay
+
+`Relay(incoming, outgoing)` 在一条 `Accept` 得到的 `StreamConnection` 和一条主动 `Connect`
+出去的 `StreamClient` 之间双向搬字节。它内部用两个线程分别执行阻塞的 `ReceiveSome` → `SendAll`，
+接收端设置 250ms 超时以轮询结束标志，发送端设置 30s 超时；任一方向读到 EOF 或出错时两个方向都会
+退出，并在返回前关闭两边。调用方负责每条连接开线程，不要把 `Relay` 直接放在 `Accept` 循环里。
+
+```cpp
+std::thread worker([connection = std::move(*accepted)]() mutable
+{
+    X_Y::StreamClient outgoing;
+    outgoing.Connect("example.com", 443);
+    X_Y::Relay(connection, outgoing);
+});
+worker.detach();
+```
+
+M0 的 `Relay` 只负责搬运，不解析协议，也不做半关闭（`StreamConnection` 目前只有 `Close`）。
+
+### HttpConnect 与 Socks5
+
+`Target { host, port }` 表示一次 CONNECT 的目标。`HttpConnect` 是客户端与服务端之间的
+HTTP CONNECT 控制协议：`SendRequest` / `ReadRequest` 处理 `CONNECT host:port HTTP/1.1`，
+`SendResponse(…, 200)` 回 `Content-Length: 0`，`ReadResponse` 确认收到 200。收到 200 后
+把这条流交给 `Relay` 即可开始透传；客户端必须等 200 后再发隧道数据，否则多出来的字节会被
+`HttpParser` 缓存在内部而拿不出来。
+
+`Socks5::Handshake(connection, error)` 处理浏览器到本地客户端方向的 SOCKS5 握手（仅无认证的
+CONNECT），返回 `Target`；**成功时它只读完请求，不替调用方发“成功”回复**。调用方连上隧道后
+再 `Socks5::SendReply(connection, Reply::Succeeded)`；失败时可按 `error` 返回相应错误码。
+IPv4 和域名目标可用，IPv6 目标目前返回 `AddressTypeNotSupported`。
+
+对应测试：`NetworkProxyProtocolTests`（authority 解析、HTTP CONNECT 往返、SOCKS5 握手与拒绝）。
 
 ### Log 异步输出
 

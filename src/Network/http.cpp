@@ -1,6 +1,9 @@
 #include "Network/http.h"
 
+#include "Network/Endpoints.h"
 #include "Core/Core.h"
+
+#include <charconv>
 
 namespace X_Y
 {
@@ -649,8 +652,10 @@ namespace X_Y
             if (c <= 0x20 || c == 0x7f || c == '#')
                 return Fail("invalid character in target");
         }
+        // CONNECT 用 authority-form（host:port），它是 HTTP 代理建立隧道的标准形式。
         if (!(parts[1].front() == '/' ||
-              (method == HttpMethod::Options && parts[1] == "*")))
+              (method == HttpMethod::Options && parts[1] == "*") ||
+              method == HttpMethod::Connect))
             return Fail("unsupported request-target form: " + parts[1]);
 
         std::string version;
@@ -792,5 +797,148 @@ namespace X_Y
         AppendHeaders(out, response.headers);
         AppendBody(out, response.body);
         return out;
+    }
+}
+
+namespace
+{
+    using namespace X_Y;
+
+    template <typename Stream>
+    HttpParseStatus ReadHttpMessage(Stream &stream, HttpParser &parser)
+    {
+        char buffer[4096];
+        for (;;)
+        {
+            const std::size_t got = stream.ReceiveSome(buffer, sizeof(buffer));
+            if (got == 0)
+            {
+                const HttpParseStatus atEof = parser.EndOfInput();
+                if (atEof == HttpParseStatus::Complete)
+                    return atEof;
+                throw std::runtime_error("connection closed before HTTP message completed");
+            }
+            const HttpParseStatus status = parser.Feed(buffer, got);
+            if (status != HttpParseStatus::NeedMore)
+                return status;
+        }
+    }
+}
+
+namespace X_Y
+{
+    // 以下实现需要 StreamClient / StreamConnection 的完整定义，因此放在 .cpp 里。
+    // 声明在 http.h 的末尾，和 HttpParser / ToBytes 放在一起。
+    std::string HttpConnect::Authority(const Target &target)
+    {
+        return target.host + ":" + std::to_string(target.port);
+    }
+
+    std::optional<Target> HttpConnect::ParseAuthority(
+        std::string_view authority, std::string &error)
+    {
+        const std::size_t colon = authority.rfind(':');
+        if (colon == std::string_view::npos || colon == 0 || colon + 1 == authority.size())
+        {
+            error = "CONNECT target must be host:port";
+            return std::nullopt;
+        }
+
+        const std::string_view host = authority.substr(0, colon);
+        if (host.find_first_of(" \t\r\n/") != std::string_view::npos)
+        {
+            error = "CONNECT host contains an invalid character";
+            return std::nullopt;
+        }
+
+        const std::string_view portText = authority.substr(colon + 1);
+        unsigned int port = 0;
+        const auto result = std::from_chars(
+            portText.data(), portText.data() + portText.size(), port);
+        if (result.ec != std::errc() ||
+            result.ptr != portText.data() + portText.size() ||
+            port == 0 || port > 65535)
+        {
+            error = "CONNECT port is invalid";
+            return std::nullopt;
+        }
+
+        return Target{std::string(host), static_cast<std::uint16_t>(port)};
+    }
+
+    void HttpConnect::SendRequest(StreamClient &stream, const Target &target)
+    {
+        Request request;
+        request.method = HttpMethod::Connect;
+        request.target = Authority(target);
+        request.version = "1.1";
+        SetHeader(request.headers, "Host", request.target);
+        SetHeader(request.headers, "User-Agent", "XYTunnel/0.1");
+
+        // ToBytes 会自动补上 Content-Length: 0。
+        const std::string bytes = ToBytes(request);
+        stream.SendAll(bytes.data(), bytes.size());
+    }
+
+    std::optional<Target> HttpConnect::ReadRequest(
+        StreamConnection &stream, std::string &error)
+    {
+        try
+        {
+            HttpParser parser(HttpParser::Kind::Request);
+            const HttpParseStatus status = ReadHttpMessage(stream, parser);
+            if (status == HttpParseStatus::Error)
+            {
+                error = "bad HTTP CONNECT request: " + parser.GetError();
+                return std::nullopt;
+            }
+
+            const Request &request = parser.GetRequest();
+            if (request.method != HttpMethod::Connect)
+            {
+                error = "only HTTP CONNECT is supported";
+                return std::nullopt;
+            }
+            return ParseAuthority(request.target, error);
+        }
+        catch (const std::exception &exception)
+        {
+            error = exception.what();
+            return std::nullopt;
+        }
+    }
+
+    void HttpConnect::SendResponse(
+        StreamConnection &stream, int status, std::string_view body)
+    {
+        Response response;
+        response.status = status;
+        if (body.empty())
+        {
+            SetHeader(response.headers, "Proxy-Agent", "XYTunnel/0.1");
+        }
+        else
+        {
+            SetText(response, body);
+        }
+
+        // ToBytes 按 body 大小写 Content-Length；200 响应因此是 0，parser 能立刻结束。
+        const std::string bytes = ToBytes(response);
+        stream.SendAll(bytes.data(), bytes.size());
+    }
+
+    void HttpConnect::ReadResponse(StreamClient &stream)
+    {
+        HttpParser parser(HttpParser::Kind::Response);
+        const HttpParseStatus status = ReadHttpMessage(stream, parser);
+        if (status == HttpParseStatus::Error)
+            throw std::runtime_error("bad HTTP CONNECT response: " + parser.GetError());
+
+        const Response &response = parser.GetResponse();
+        if (response.status != 200)
+        {
+            throw std::runtime_error(
+                "tunnel server answered HTTP " + std::to_string(response.status));
+        }
     }
 }

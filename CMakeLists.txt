@@ -71,8 +71,10 @@ set(XY_NETWORK_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/Network/IoContext.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/Network/NetworkError.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/Network/SocketAddr.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/Network/Socks5.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/Network/http.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/Network/LocalAddresses.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/Network/Relay.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/Network/spider.cpp"
 )
 if(WIN32)
@@ -96,6 +98,14 @@ if(WIN32)
     target_link_libraries(Network PUBLIC ws2_32 iphlpapi)
 endif()
 
+
+
+
+
+
+
+
+
 if(BUILD_TESTING)
     add_executable(NetworkHttpTests tests/NetworkHttpTests.cpp)
     target_link_libraries(NetworkHttpTests PRIVATE Network)
@@ -103,5 +113,18 @@ if(BUILD_TESTING)
         target_compile_options(NetworkHttpTests PRIVATE /EHsc)
     endif()
     add_test(NAME NetworkHttpTests COMMAND NetworkHttpTests)
-endif()
 
+    add_executable(NetworkRelayTests tests/NetworkRelayTests.cpp)
+    target_link_libraries(NetworkRelayTests PRIVATE Network)
+    if(MSVC)
+        target_compile_options(NetworkRelayTests PRIVATE /EHsc)
+    endif()
+    add_test(NAME NetworkRelayTests COMMAND NetworkRelayTests)
+
+    add_executable(NetworkProxyProtocolTests tests/NetworkProxyProtocolTests.cpp)
+    target_link_libraries(NetworkProxyProtocolTests PRIVATE Network)
+    if(MSVC)
+        target_compile_options(NetworkProxyProtocolTests PRIVATE /EHsc)
+    endif()
+    add_test(NAME NetworkProxyProtocolTests COMMAND NetworkProxyProtocolTests)
+endif()

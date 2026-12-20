@@ -12,6 +12,16 @@
 
 namespace X_Y
 {
+    class StreamClient;
+    class StreamConnection;
+
+    // 一次 CONNECT 的目标：域名或 IPv4 字符串 + 端口。
+    struct Target
+    {
+        std::string host;
+        std::uint16_t port = 0;
+    };
+
     // 协议错误：报文非法、序列化输入非法。
     class HttpError : public std::runtime_error
     {
@@ -150,4 +160,27 @@ namespace X_Y
     // 头名/头值含 CR 或 LF 会抛 HttpError（防响应拆分）。
     std::string ToBytes(const Request &request);
     std::string ToBytes(const Response &response);
+
+    // HTTP CONNECT 控制协议：客户端与服务端在一条流上协商“要连哪个 host:port”。
+    // 收到 200 之后，这条流就交给调用方当普通字节管道使用。
+    class HttpConnect
+    {
+    public:
+        static std::string Authority(const Target &target);
+        static std::optional<Target> ParseAuthority(
+            std::string_view authority, std::string &error);
+
+        static void SendRequest(StreamClient &stream, const Target &target);
+
+        // 读 CONNECT 请求；失败时 error 里有原因。网络异常会在函数内部捕获。
+        static std::optional<Target> ReadRequest(
+            StreamConnection &stream, std::string &error);
+
+        // 200 成功；其它状态码时 body 作为诊断信息发出。
+        static void SendResponse(
+            StreamConnection &stream, int status, std::string_view body = {});
+
+        // 读响应并确认是 200；其它情况抛 std::runtime_error。
+        static void ReadResponse(StreamClient &stream);
+    };
 }

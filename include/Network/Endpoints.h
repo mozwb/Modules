@@ -218,10 +218,12 @@ namespace X_Y
         {
             return m_Transport && m_Transport->IsConnected();
         }
+        // 本端地址
         std::optional<SocketAddr> GetLocalAddr() const
         {
             return m_Transport ? m_Transport->GetLocalAddr() : std::nullopt;
         }
+        // 对端地址
         std::optional<SocketAddr> GetPeerAddr() const
         {
             return m_Transport ? m_Transport->GetPeerAddr() : std::nullopt;
