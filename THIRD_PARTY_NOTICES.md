@@ -5,6 +5,7 @@ their notices and license texts when redistributing source or binaries.
 
 | Component | Source | License and distribution notes |
 |---|---|---|
+| Boost.Beast | Downloaded by CMake FetchContent (Boost 1.87.0) | Boost Software License 1.0. See `https://www.boost.org/LICENSE_1_0.txt`. |
 | FFmpeg | `vendor/FFmpeg` (Git submodule) | The configured build is LGPL 2.1-or-later (`CONFIG_GPL=0`, `CONFIG_NONFREE=0`, `CONFIG_VERSION3=0`). FFmpeg also contains optional GPL components which are not enabled by this build. Static linking has additional LGPL relinking/source requirements; see `vendor/FFmpeg/COPYING.LGPLv2.1` and `vendor/FFmpeg/LICENSE.md`. |
 | FreeType | `vendor/freetype` | FreeType License (FTL), not its optional GPLv2 license. See `vendor/freetype/LICENSE.TXT` and `vendor/freetype/docs/FTL.TXT`. |
 | glad | `vendor/glad` | MIT for glad; generated Khronos material carries additional Khronos notices. See `vendor/glad/LICENSE` and `vendor/glad/include/KHR/khrplatform.h`. |

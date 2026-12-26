@@ -30,6 +30,7 @@ vendor/cmake/<name>.cmake
 
 当前：
 
+- Boost.Beast（CMake FetchContent）→ `Network` 的 HTTP/1.x 解析与序列化
 - `vendor/cmake/glad.cmake`   → `xy_vendor_glad`
 - `vendor/cmake/glm.cmake`    → `xy_vendor_glm`
 - `vendor/cmake/stb.cmake`    → `xy_vendor_stb`

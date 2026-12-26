@@ -88,6 +88,10 @@ namespace X_Y
         static bool AppendFileBinary(const File &filepath, const Buffer &buffer);
         // 从设置的目录开始，按 direction 方向（0=向上，1=向下）查找文件，depth 为查找深度限制（-1=无限制）
         static File FindFile(const File &directory, std::string filename, int direction, int depth);
+        // 当前进程可执行文件的完整路径；获取失败返回空路径
+        static File ExecutablePath();
+        // 可执行文件所在目录；获取失败返回空路径
+        static File ExecutableDirectory();
 #ifdef XY_PLATFORM_WINDOWS
         static std::optional<std::wstring> OpenFileDialog(const char *filter = "All Files (*.*)\0*.*\0");
         static std::optional<std::wstring> SaveFileDialog(const char *filter = "All Files (*.*)\0*.*\0");
@@ -107,7 +111,10 @@ namespace X_Y
         {
             return XPath(FilesSystem::CurrentDirectory());
         }
-
+        static XPath ExecutableDirectory()
+        {
+            return XPath(FilesSystem::ExecutableDirectory());
+        }
         // ── 路径访问 ──
         const File &Path() const { return m_Path; }
         void SetPath(const File &path) { m_Path = path; }

@@ -3,12 +3,23 @@
 #include "Network/Endpoints.h"
 #include "Core/Core.h"
 
+#include <boost/asio/buffer.hpp>
+#include <boost/beast/http.hpp>
+#include <algorithm>
 #include <charconv>
+#include <sstream>
+#include <variant>
 
 namespace X_Y
 {
     namespace
     {
+        namespace asio = boost::asio;
+        namespace beast_http = boost::beast::http;
+
+        using BeastRequestParser = beast_http::request_parser<beast_http::string_body>;
+        using BeastResponseParser = beast_http::response_parser<beast_http::string_body>;
+
         bool IsTokenChar(unsigned char c) noexcept
         {
             if ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') ||
@@ -75,17 +86,56 @@ namespace X_Y
                    status == 204 || status == 205 || status == 304;
         }
 
-        // "HTTP/1.1" -> "1.1"，只认 1.0 / 1.1
-        bool ParseVersion(const std::string &text, std::string &out)
+        bool IsValidRequestTarget(HttpMethod method, std::string_view target)
         {
-            if (!Utils::starts_with(text, "HTTP/"))
+            if (target.empty())
                 return false;
 
-            const std::string digits = text.substr(5);
-            if (digits != "1.0" && digits != "1.1")
-                return false;
+            for (unsigned char c : target)
+            {
+                if (c <= 0x20 || c == 0x7f || c == '#')
+                    return false;
+            }
 
-            out = digits;
+            return target.front() == '/' ||
+                   (method == HttpMethod::Options && target == "*") ||
+                   method == HttpMethod::Connect;
+        }
+
+        template <typename Message>
+        bool ValidateParsedFraming(const Message &message, std::string &error)
+        {
+            bool hasTransferEncoding = false;
+            bool hasContentLength = false;
+            for (const auto &field : message.base())
+            {
+                if (field.name() == beast_http::field::transfer_encoding)
+                {
+                    if (hasTransferEncoding)
+                    {
+                        error = "duplicate Transfer-Encoding";
+                        return false;
+                    }
+
+                    const std::string value(field.value().data(), field.value().size());
+                    if (!Utils::equals_ignore_case(std::string(TrimOws(value)), "chunked"))
+                    {
+                        error = "unsupported Transfer-Encoding: " + value;
+                        return false;
+                    }
+                    hasTransferEncoding = true;
+                }
+                else if (field.name() == beast_http::field::content_length)
+                {
+                    hasContentLength = true;
+                }
+            }
+
+            if (hasTransferEncoding && hasContentLength)
+            {
+                error = "Transfer-Encoding with Content-Length is not supported";
+                return false;
+            }
             return true;
         }
 
@@ -127,36 +177,6 @@ namespace X_Y
             }
         }
 
-        void AppendHeaders(std::string &out, const Headers &headers)
-        {
-            for (const auto &header : headers)
-            {
-                if (!IsValidFieldName(header.first))
-                    throw HttpError("invalid header name: " + header.first);
-                if (!IsValidFieldValue(header.second))
-                    throw HttpError("invalid header value: " + header.first);
-
-                // 长度只认 AppendBody 里算的那个
-                if (Utils::equals_ignore_case(header.first, "Content-Length"))
-                    continue;
-
-                out += header.first;
-                out += ": ";
-                out += header.second;
-                out += "\r\n";
-            }
-        }
-
-        void AppendBody(std::string &out, const Buffer &body)
-        {
-            out += "Content-Length: ";
-            out += std::to_string(body.Size);
-            out += "\r\n\r\n";
-
-            if (body.Size > 0 && body.Data != nullptr)
-                out.append(reinterpret_cast<const char *>(body.Data),
-                           static_cast<std::size_t>(body.Size));
-        }
     } // namespace
 
     // ── 方法 ─────────────────────────────────────────────────────────────
@@ -282,39 +302,91 @@ namespace X_Y
 
     // ── 解析 ─────────────────────────────────────────────────────────────
 
+    struct HttpParser::Impl
+    {
+        using Parser = std::variant<BeastRequestParser, BeastResponseParser>;
+
+        explicit Impl(Kind kind)
+            : parser(kind == Kind::Request
+                         ? Parser(std::in_place_type<BeastRequestParser>)
+                         : Parser(std::in_place_type<BeastResponseParser>))
+        {
+            std::visit(
+                [](auto &value)
+                {
+                    value.header_limit(static_cast<std::uint32_t>(HttpParser::MaxHeaderBytes));
+                    value.body_limit(HttpParser::MaxBodyBytes);
+                },
+                parser);
+        }
+
+        Parser parser;
+        std::string pendingHeader;
+        bool headerParsed = false;
+        bool done = false;
+        bool failed = false;
+    };
+
+    HttpParser::HttpParser(Kind kind)
+        : kind(kind), impl(std::make_unique<Impl>(kind))
+    {
+    }
+
+    HttpParser::~HttpParser() = default;
+    HttpParser::HttpParser(HttpParser &&) noexcept = default;
+    HttpParser &HttpParser::operator=(HttpParser &&) noexcept = default;
+
     void HttpParser::Reset()
     {
-        phase = Phase::StartLine;
-        pending.clear();
+        impl = std::make_unique<Impl>(kind);
         error.clear();
         request = Request{};
         response = Response{};
-        body = Buffer{};
-        headerBytes = 0;
-        bodyRemaining = 0;
         responseToHead = false;
     }
 
     bool HttpParser::Fail(const std::string &why)
     {
-        phase = Phase::Failed;
+        impl->failed = true;
         error = why;
         return false;
     }
 
+    void HttpParser::Commit()
+    {
+        if (kind == Kind::Request)
+        {
+            const auto &message = std::get<BeastRequestParser>(impl->parser).get();
+            request.method = MethodFromString(std::string_view(
+                message.method_string().data(), message.method_string().size()));
+            request.target.assign(message.target().data(), message.target().size());
+            request.version = message.version() == 10 ? "1.0" : "1.1";
+            for (const auto &field : message.base())
+                AddHeader(request.headers,
+                          std::string(field.name_string().data(), field.name_string().size()),
+                          std::string(field.value().data(), field.value().size()));
+            if (!message.body().empty())
+                request.body.Overwrite(message.body().data(), message.body().size());
+        }
+        else
+        {
+            const auto &message = std::get<BeastResponseParser>(impl->parser).get();
+            response.status = message.result_int();
+            for (const auto &field : message.base())
+                AddHeader(response.headers,
+                          std::string(field.name_string().data(), field.name_string().size()),
+                          std::string(field.value().data(), field.value().size()));
+            if (!message.body().empty())
+                response.body.Overwrite(message.body().data(), message.body().size());
+        }
+        impl->done = true;
+    }
+
     HttpParseStatus HttpParser::Feed(const void *data, std::size_t size)
     {
-        if (phase == Phase::Failed)
-            return HttpParseStatus::Error;
-
-        // 一次只处理一个消息：Complete 之后多来的字节不解析
-        if (phase == Phase::Done)
-            return HttpParseStatus::Complete;
-
-        if (data != nullptr && size > 0)
-            pending.append(static_cast<const char *>(data), size);
-
-        return Decode();
+        if (!impl)
+            Reset();
+        return Decode(data, size);
     }
 
     HttpParseStatus HttpParser::Feed(const Buffer &buffer)
@@ -324,460 +396,295 @@ namespace X_Y
 
     HttpParseStatus HttpParser::EndOfInput()
     {
-        const HttpParseStatus status = Decode();
-        if (status != HttpParseStatus::NeedMore)
-            return status;
-
-        if (phase != Phase::CloseDelimitedBody)
+        if (!impl)
+            Reset();
+        if (impl->failed)
+            return HttpParseStatus::Error;
+        if (impl->done)
+            return HttpParseStatus::Complete;
+        if (!impl->headerParsed)
         {
             Fail("connection closed before HTTP message was complete");
             return HttpParseStatus::Error;
         }
 
-        if (kind == Kind::Response)
-            response.body = std::move(body);
-        else
-            request.body = std::move(body);
+        boost::system::error_code ec;
+        std::visit([&ec](auto &parser) { parser.put_eof(ec); }, impl->parser);
+        if (ec)
+        {
+            Fail(ec.message());
+            return HttpParseStatus::Error;
+        }
 
-        phase = Phase::Done;
+        if (!std::visit([](const auto &parser) { return parser.is_done(); }, impl->parser))
+        {
+            Fail("connection closed before HTTP message was complete");
+            return HttpParseStatus::Error;
+        }
+
+        Commit();
         return HttpParseStatus::Complete;
     }
 
-    HttpParseStatus HttpParser::Decode()
+    HttpParseStatus HttpParser::Decode(const void *data, std::size_t size)
     {
-        while (true)
+        if (impl->failed)
+            return HttpParseStatus::Error;
+        if (impl->done)
+            return HttpParseStatus::Complete;
+        if (size > 0 && data == nullptr)
         {
-            switch (phase)
+            Fail("null input buffer");
+            return HttpParseStatus::Error;
+        }
+
+        const auto parserDone = [this]()
+        {
+            return std::visit([](const auto &parser) { return parser.is_done(); }, impl->parser);
+        };
+
+        const auto feedBody = [this, &parserDone](
+                                  const char *bodyData, std::size_t bodySize)
+        {
+            if (bodySize > 0)
             {
-            case Phase::StartLine:
-            case Phase::Headers:
-            {
-                const std::size_t end = pending.find("\r\n");
-                if (end == std::string::npos)
-                {
-                    // 一行都没凑齐：此时 pending 全是头字节
-                    if (pending.size() > MaxHeaderBytes)
+                boost::system::error_code ec;
+                std::visit(
+                    [&](auto &parser)
                     {
-                        Fail("header block too large");
-                        return HttpParseStatus::Error;
-                    }
-                    return HttpParseStatus::NeedMore;
+                        parser.put(asio::buffer(bodyData, bodySize), ec);
+                    },
+                    impl->parser);
+                if (ec == beast_http::error::need_more)
+                    ec.clear();
+                if (ec)
+                {
+                    Fail(ec.message());
+                    return HttpParseStatus::Error;
                 }
+            }
 
-                const std::string line = pending.substr(0, end);
-                pending.erase(0, end + 2);
+            if (parserDone())
+            {
+                Commit();
+                return HttpParseStatus::Complete;
+            }
+            return HttpParseStatus::NeedMore;
+        };
 
-                headerBytes += line.size() + 2;
-                if (headerBytes > MaxHeaderBytes)
+        const char *input = static_cast<const char *>(data);
+        if (!impl->headerParsed)
+        {
+            constexpr std::size_t MaxBufferedHeaderBytes = MaxHeaderBytes + 4;
+            if (impl->pendingHeader.size() > MaxBufferedHeaderBytes)
+            {
+                Fail("header block too large");
+                return HttpParseStatus::Error;
+            }
+
+            const std::size_t oldHeaderSize = impl->pendingHeader.size();
+            const std::size_t appendLimit = MaxBufferedHeaderBytes - oldHeaderSize;
+            const std::size_t appendSize = std::min(size, appendLimit);
+            if (appendSize > 0)
+                impl->pendingHeader.append(input, appendSize);
+
+            const std::size_t headerEnd = impl->pendingHeader.find("\r\n\r\n");
+            if (headerEnd == std::string::npos)
+            {
+                if (impl->pendingHeader.size() >= MaxBufferedHeaderBytes)
                 {
                     Fail("header block too large");
                     return HttpParseStatus::Error;
                 }
-
-                if (phase == Phase::StartLine)
-                {
-                    if (!ParseStartLine(line))
-                        return HttpParseStatus::Error;
-                    phase = Phase::Headers;
-                }
-                else if (line.empty())
-                {
-                    if (!BeginBody())
-                        return HttpParseStatus::Error;
-                }
-                else if (!ParseHeaderLine(line))
-                {
-                    return HttpParseStatus::Error;
-                }
-                break;
-            }
-
-            case Phase::Body:
-            {
-                if (pending.size() < bodyRemaining)
-                    return HttpParseStatus::NeedMore;
-
-                const std::size_t take = static_cast<std::size_t>(bodyRemaining);
-                body.Append(pending.data(), take);
-                pending.erase(0, take);
-                bodyRemaining = 0;
-
-                if (kind == Kind::Request)
-                    request.body = std::move(body);
-                else
-                    response.body = std::move(body);
-
-                phase = Phase::Done;
-                return HttpParseStatus::Complete;
-            }
-
-            case Phase::CloseDelimitedBody:
-            {
-                if (pending.size() > MaxBodyBytes - body.Size)
-                {
-                    Fail("payload too large");
-                    return HttpParseStatus::Error;
-                }
-
-                if (!pending.empty())
-                {
-                    body.Append(pending.data(), pending.size());
-                    pending.clear();
-                }
                 return HttpParseStatus::NeedMore;
             }
 
-            case Phase::ChunkSize:
+            const std::size_t headerSize = headerEnd + 4;
+            if (headerSize > MaxHeaderBytes)
             {
-                const std::size_t end = pending.find("\r\n");
-                if (end == std::string::npos)
-                {
-                    if (pending.size() > MaxHeaderBytes)
-                    {
-                        Fail("chunk size line too large");
-                        return HttpParseStatus::Error;
-                    }
-                    return HttpParseStatus::NeedMore;
-                }
-
-                const std::string line = pending.substr(0, end);
-                pending.erase(0, end + 2);
-
-                const std::size_t extension = line.find(';');
-                const std::size_t sizeEnd = extension == std::string::npos ? line.size() : extension;
-                if (sizeEnd == 0)
-                {
-                    Fail("empty chunk size");
-                    return HttpParseStatus::Error;
-                }
-                if (extension != std::string::npos &&
-                    (extension + 1 == line.size() ||
-                     !IsValidFieldValue(std::string_view(line).substr(extension + 1))))
-                {
-                    Fail("bad chunk extension");
-                    return HttpParseStatus::Error;
-                }
-
-                std::uint64_t chunkSize = 0;
-                for (std::size_t i = 0; i < sizeEnd; ++i)
-                {
-                    const char c = line[i];
-                    std::uint64_t digit = 0;
-                    if (c >= '0' && c <= '9')
-                        digit = static_cast<std::uint64_t>(c - '0');
-                    else if (c >= 'a' && c <= 'f')
-                        digit = static_cast<std::uint64_t>(c - 'a' + 10);
-                    else if (c >= 'A' && c <= 'F')
-                        digit = static_cast<std::uint64_t>(c - 'A' + 10);
-                    else
-                    {
-                        Fail("bad chunk size: " + line);
-                        return HttpParseStatus::Error;
-                    }
-
-                    if (chunkSize > (MaxBodyBytes - digit) / 16)
-                    {
-                        Fail("payload too large");
-                        return HttpParseStatus::Error;
-                    }
-                    chunkSize = chunkSize * 16 + digit;
-                }
-
-                if (chunkSize > MaxBodyBytes - body.Size)
-                {
-                    Fail("payload too large");
-                    return HttpParseStatus::Error;
-                }
-
-                bodyRemaining = chunkSize;
-                phase = bodyRemaining == 0 ? Phase::Trailers : Phase::ChunkData;
-                break;
-            }
-
-            case Phase::ChunkData:
-            {
-                if (pending.empty())
-                    return HttpParseStatus::NeedMore;
-
-                std::size_t take = pending.size();
-                if (bodyRemaining < take)
-                    take = static_cast<std::size_t>(bodyRemaining);
-
-                body.Append(pending.data(), take);
-                pending.erase(0, take);
-                bodyRemaining -= take;
-                if (bodyRemaining == 0)
-                    phase = Phase::ChunkDataCrlf;
-                else
-                    return HttpParseStatus::NeedMore;
-                break;
-            }
-
-            case Phase::ChunkDataCrlf:
-            {
-                if (pending.size() < 2)
-                    return HttpParseStatus::NeedMore;
-                if (pending.compare(0, 2, "\r\n") != 0)
-                {
-                    Fail("chunk data is not followed by CRLF");
-                    return HttpParseStatus::Error;
-                }
-
-                pending.erase(0, 2);
-                phase = Phase::ChunkSize;
-                break;
-            }
-
-            case Phase::Trailers:
-            {
-                const std::size_t end = pending.find("\r\n");
-                if (end == std::string::npos)
-                {
-                    if (pending.size() > MaxHeaderBytes)
-                    {
-                        Fail("trailer section too large");
-                        return HttpParseStatus::Error;
-                    }
-                    return HttpParseStatus::NeedMore;
-                }
-
-                const std::string line = pending.substr(0, end);
-                pending.erase(0, end + 2);
-                headerBytes += line.size() + 2;
-                if (headerBytes > MaxHeaderBytes)
-                {
-                    Fail("trailer section too large");
-                    return HttpParseStatus::Error;
-                }
-
-                if (line.empty())
-                {
-                    if (kind == Kind::Request)
-                        request.body = std::move(body);
-                    else
-                        response.body = std::move(body);
-
-                    phase = Phase::Done;
-                    return HttpParseStatus::Complete;
-                }
-
-                if (line.front() == ' ' || line.front() == '\t')
-                {
-                    Fail("obsolete trailer folding is not supported");
-                    return HttpParseStatus::Error;
-                }
-
-                const std::size_t colon = line.find(':');
-                if (colon == std::string::npos || colon == 0)
-                {
-                    Fail("bad trailer field");
-                    return HttpParseStatus::Error;
-                }
-
-                const std::string name = line.substr(0, colon);
-                const std::string_view rawValue(line.data() + colon + 1, line.size() - colon - 1);
-                if (!IsValidFieldName(name) || !IsValidFieldValue(rawValue) ||
-                    Utils::equals_ignore_case(name, "Content-Length") ||
-                    Utils::equals_ignore_case(name, "Transfer-Encoding"))
-                {
-                    Fail("invalid trailer field: " + name);
-                    return HttpParseStatus::Error;
-                }
-                break;
-            }
-
-            case Phase::Done:
-                return HttpParseStatus::Complete;
-
-            case Phase::Failed:
+                Fail("header block too large");
                 return HttpParseStatus::Error;
             }
-        }
-    }
 
-    bool HttpParser::ParseStartLine(const std::string &line)
-    {
-        if (kind == Kind::Response)
-        {
-            // HTTP/1.1 200 OK
-            const std::size_t firstSpace = line.find(' ');
-            if (firstSpace == std::string::npos || firstSpace == 0)
-                return Fail("bad status line: " + line);
-
-            std::string version;
-            const std::string versionText = line.substr(0, firstSpace);
-            if (!ParseVersion(versionText, version))
-                return Fail("bad HTTP version: " + versionText);
-
-            const std::size_t statusStart = firstSpace + 1;
-            const std::size_t secondSpace = line.find(' ', statusStart);
-            const std::size_t statusEnd = secondSpace == std::string::npos ? line.size() : secondSpace;
-            if (statusEnd - statusStart != 3)
-                return Fail("bad status code in status line: " + line);
-
-            const std::string_view statusText(line.data() + statusStart, statusEnd - statusStart);
-            for (unsigned char c : statusText)
+            boost::system::error_code ec;
+            std::size_t consumed = 0;
+            if (kind == Kind::Response && responseToHead)
+                std::get<BeastResponseParser>(impl->parser).skip(true);
+            std::visit(
+                [&](auto &parser)
+                {
+                    consumed = parser.put(asio::buffer(impl->pendingHeader.data(), headerSize), ec);
+                },
+                impl->parser);
+            if (ec == beast_http::error::need_more)
+                ec.clear();
+            if (ec)
             {
-                if (c < '0' || c > '9')
-                    return Fail("bad status code in status line: " + line);
+                Fail(ec.message());
+                return HttpParseStatus::Error;
+            }
+            if (consumed != headerSize ||
+                !std::visit([](const auto &parser) { return parser.is_header_done(); }, impl->parser))
+            {
+                Fail("invalid HTTP header block");
+                return HttpParseStatus::Error;
             }
 
-            if (secondSpace != std::string::npos &&
-                !IsValidFieldValue(std::string_view(line).substr(secondSpace + 1)))
-                return Fail("invalid reason phrase");
-
-            const int status = (statusText[0] - '0') * 100 +
-                               (statusText[1] - '0') * 10 +
-                               (statusText[2] - '0');
-            if (status < 100 || status > 599)
-                return Fail("bad status code: " + std::string(statusText));
-
-            response.status = status;
-            return true;
-        }
-
-        const std::vector<std::string> parts = Utils::Split(line, " ");
-
-        // METHOD target HTTP/1.1（Split 会保留空段，所以 "GET  / x" 这里就出局）
-        if (parts.size() != 3)
-            return Fail("bad request line: " + line);
-
-        const HttpMethod method = MethodFromString(parts[0]);
-        if (method == HttpMethod::Invalid)
-            return Fail("unknown method: " + parts[0]);
-        if (parts[1].empty())
-            return Fail("bad target: " + parts[1]);
-        for (unsigned char c : parts[1])
-        {
-            if (c <= 0x20 || c == 0x7f || c == '#')
-                return Fail("invalid character in target");
-        }
-        // CONNECT 用 authority-form（host:port），它是 HTTP 代理建立隧道的标准形式。
-        if (!(parts[1].front() == '/' ||
-              (method == HttpMethod::Options && parts[1] == "*") ||
-              method == HttpMethod::Connect))
-            return Fail("unsupported request-target form: " + parts[1]);
-
-        std::string version;
-        if (!ParseVersion(parts[2], version))
-            return Fail("bad HTTP version: " + parts[2]);
-
-        request.method = method;
-        request.target = parts[1];
-        request.version = version;
-        return true;
-    }
-
-    bool HttpParser::ParseHeaderLine(const std::string &line)
-    {
-        // 行首空格/tab 是折行（obs-fold），老规范允许，现在是安全隐患
-        if (line.front() == ' ' || line.front() == '\t')
-            return Fail("obsolete header folding is not supported");
-
-        // 注意：不能按 ':' 切串，Host 的值里就有 ':'（127.0.0.1:8080）
-        const std::size_t colon = line.find(':');
-        if (colon == std::string::npos)
-            return Fail("header line has no colon");
-
-        const std::string name = line.substr(0, colon);
-        const std::string_view rawValue(line.data() + colon + 1, line.size() - colon - 1);
-        if (!IsValidFieldName(name))
-            return Fail("invalid header name: " + name);
-        if (!IsValidFieldValue(rawValue))
-            return Fail("invalid header value: " + name);
-
-        const std::string value(TrimOws(rawValue));
-
-        Headers &headers = (kind == Kind::Request) ? request.headers : response.headers;
-
-        if (Utils::equals_ignore_case(name, "Transfer-Encoding"))
-        {
-            if (!Utils::equals_ignore_case(value, "chunked"))
-                return Fail("unsupported Transfer-Encoding: " + value);
-            if (FindHeader(headers, "Transfer-Encoding") != nullptr)
-                return Fail("duplicate Transfer-Encoding");
-        }
-
-        if (Utils::equals_ignore_case(name, "Content-Length"))
-        {
-            std::uint32_t declared = 0;
-            if (!Utils::ParseUnsigned(value, declared))
-                return Fail("bad Content-Length: " + value);
-
-            // 两个不同的 Content-Length 是请求走私的经典手法
-            if (const std::string *existing = FindHeader(headers, "Content-Length"))
+            std::string framingError;
+            const bool validFraming = std::visit(
+                [&](const auto &parser) { return ValidateParsedFraming(parser.get(), framingError); },
+                impl->parser);
+            if (!validFraming)
             {
-                std::uint32_t other = 0;
-                if (!Utils::ParseUnsigned(*existing, other) || other != declared)
-                    return Fail("conflicting Content-Length");
+                Fail(framingError);
+                return HttpParseStatus::Error;
             }
+
+            if (kind == Kind::Request)
+            {
+                const auto &message = std::get<BeastRequestParser>(impl->parser).get();
+                const HttpMethod method = MethodFromString(std::string_view(
+                    message.method_string().data(), message.method_string().size()));
+                if (method == HttpMethod::Invalid)
+                {
+                    Fail("unknown method: " + std::string(
+                             message.method_string().data(), message.method_string().size()));
+                    return HttpParseStatus::Error;
+                }
+                if (message.version() != 10 && message.version() != 11)
+                {
+                    Fail("unsupported HTTP version");
+                    return HttpParseStatus::Error;
+                }
+                const std::string_view target(message.target().data(), message.target().size());
+                if (!IsValidRequestTarget(method, target))
+                {
+                    Fail("unsupported or invalid request target: " + std::string(target));
+                    return HttpParseStatus::Error;
+                }
+            }
+            else
+            {
+                const auto &message = std::get<BeastResponseParser>(impl->parser).get();
+                if (message.version() != 10 && message.version() != 11)
+                {
+                    Fail("unsupported HTTP version");
+                    return HttpParseStatus::Error;
+                }
+                if (message.result_int() < 100 || message.result_int() > 599)
+                {
+                    Fail("bad status code");
+                    return HttpParseStatus::Error;
+                }
+                if (responseToHead || IsBodyForbiddenStatus(message.result_int()))
+                {
+                    impl->headerParsed = true;
+                    Commit();
+                    return HttpParseStatus::Complete;
+                }
+            }
+
+            impl->headerParsed = true;
+            const std::size_t consumedFromInput = headerSize - oldHeaderSize;
+            impl->pendingHeader.clear();
+            if (parserDone())
+            {
+                Commit();
+                return HttpParseStatus::Complete;
+            }
+            if (consumedFromInput > size)
+            {
+                Fail("invalid HTTP parser state");
+                return HttpParseStatus::Error;
+            }
+            return feedBody(input ? input + consumedFromInput : nullptr,
+                            size - consumedFromInput);
         }
 
-        AddHeader(headers, name, value);
-        return true;
-    }
-
-    bool HttpParser::BeginBody()
-    {
-        const Headers &headers = (kind == Kind::Request) ? request.headers : response.headers;
-
-        bodyRemaining = 0;
-        const bool hasTransferEncoding = FindHeader(headers, "Transfer-Encoding") != nullptr;
-        const bool hasContentLength = FindHeader(headers, "Content-Length") != nullptr;
-        if (hasTransferEncoding && hasContentLength)
-            return Fail("Transfer-Encoding with Content-Length is not supported");
-
-        if (kind == Kind::Response &&
-            (responseToHead || IsBodyForbiddenStatus(response.status)))
-        {
-            phase = Phase::Done;
-            return true;
-        }
-
-        if (FindHeader(headers, "Transfer-Encoding") != nullptr)
-        {
-            phase = Phase::ChunkSize;
-            return true;
-        }
-
-        if (const std::string *value = FindHeader(headers, "Content-Length"))
-        {
-            std::uint32_t declared = 0;
-            if (!Utils::ParseUnsigned(Utils::Trim(*value), declared))
-                return Fail("bad Content-Length");
-            bodyRemaining = declared;
-        }
-
-        if (kind == Kind::Response && !hasContentLength)
-        {
-            phase = Phase::CloseDelimitedBody;
-            return true;
-        }
-
-        if (bodyRemaining > MaxBodyBytes)
-            return Fail("payload too large");
-
-        phase = bodyRemaining == 0 ? Phase::Done : Phase::Body;
-        return true;
+        return feedBody(input, size);
     }
 
     // ── 序列化 ───────────────────────────────────────────────────────────
 
+    namespace
+    {
+        std::string BufferToString(const Buffer &buffer)
+        {
+            if (buffer.Size > 0 && buffer.Data == nullptr)
+                throw HttpError("non-empty HTTP body has a null data pointer");
+            return buffer.Size == 0
+                       ? std::string{}
+                       : std::string(reinterpret_cast<const char *>(buffer.Data),
+                                     static_cast<std::size_t>(buffer.Size));
+        }
+
+        template <typename Message>
+        bool AddHeadersAndSetFraming(Message &message, const Headers &headers,
+                                     std::string_view body, bool bodyAllowed = true)
+        {
+            bool chunked = false;
+            for (const auto &header : headers)
+            {
+                if (!IsValidFieldName(header.first))
+                    throw HttpError("invalid header name: " + header.first);
+                if (!IsValidFieldValue(header.second))
+                    throw HttpError("invalid header value: " + header.first);
+
+                if (Utils::equals_ignore_case(header.first, "Content-Length"))
+                    continue;
+                if (Utils::equals_ignore_case(header.first, "Transfer-Encoding"))
+                {
+                    if (chunked ||
+                        !Utils::equals_ignore_case(std::string(TrimOws(header.second)), "chunked"))
+                        throw HttpError("unsupported or duplicate Transfer-Encoding");
+                    chunked = true;
+                    continue;
+                }
+
+                message.insert(header.first, header.second);
+            }
+
+            if (!bodyAllowed)
+            {
+                if (!body.empty() || chunked)
+                    throw HttpError("this HTTP response status cannot carry a body");
+                return false;
+            }
+
+            if (chunked)
+                message.chunked(true);
+            else
+                message.content_length(body.size());
+            return chunked;
+        }
+
+        template <typename Message>
+        std::string SerializeBeastMessage(const Message &message)
+        {
+            std::ostringstream output;
+            output << message;
+            if (!output)
+                throw HttpError("failed to serialize HTTP message");
+            return output.str();
+        }
+    }
+
     std::string ToBytes(const Request &request)
     {
-        std::string out;
-        out.reserve(256 + static_cast<std::size_t>(request.body.Size));
+        if (request.method == HttpMethod::Invalid)
+            throw HttpError("invalid HTTP request method");
+        if (request.version != "1.0" && request.version != "1.1")
+            throw HttpError("unsupported HTTP version: " + request.version);
+        if (!IsValidRequestTarget(request.method, request.target))
+            throw HttpError("invalid HTTP request target: " + request.target);
 
-        out += MethodToString(request.method);
-        out += ' ';
-        out += request.target;
-        out += " HTTP/";
-        out += request.version;
-        out += "\r\n";
-
-        AppendHeaders(out, request.headers);
-        AppendBody(out, request.body);
-        return out;
+        beast_http::request<beast_http::string_body> message;
+        message.method_string(MethodToString(request.method));
+        message.target(request.target);
+        message.version(request.version == "1.0" ? 10 : 11);
+        message.body() = BufferToString(request.body);
+        AddHeadersAndSetFraming(message, request.headers, message.body());
+        return SerializeBeastMessage(message);
     }
 
     std::string ToBytes(const Response &response)
@@ -785,18 +692,14 @@ namespace X_Y
         if (response.status < 100 || response.status > 599)
             throw HttpError("invalid status code: " + std::to_string(response.status));
 
-        std::string out;
-        out.reserve(256 + static_cast<std::size_t>(response.body.Size));
-
-        out += "HTTP/1.1 ";
-        out += std::to_string(response.status);
-        out += ' ';
-        out += ReasonPhrase(response.status);
-        out += "\r\n";
-
-        AppendHeaders(out, response.headers);
-        AppendBody(out, response.body);
-        return out;
+        beast_http::response<beast_http::string_body> message;
+        message.version(11);
+        message.result(static_cast<beast_http::status>(response.status));
+        message.reason(ReasonPhrase(response.status));
+        message.body() = BufferToString(response.body);
+        AddHeadersAndSetFraming(message, response.headers, message.body(),
+                                !IsBodyForbiddenStatus(response.status));
+        return SerializeBeastMessage(message);
     }
 }
 

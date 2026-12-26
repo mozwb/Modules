@@ -14,7 +14,37 @@
 #endif
 namespace X_Y
 {
+	namespace
+	{
+		X_Y::File QueryExecutablePath()
+		{
+#if defined(XY_PLATFORM_WINDOWS)
+			std::array<wchar_t, 32768> buffer{};
+			const DWORD size = ::GetModuleFileNameW(
+				nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
+			if (size == 0 || size >= buffer.size())
+				return {};
+			return X_Y::File(std::wstring_view(buffer.data(), size));
+#elif defined(__linux__)
+			std::error_code ec;
+			X_Y::File self = std::filesystem::read_symlink("/proc/self/exe", ec);
+			return ec ? X_Y::File{} : self;
+#else
+			return {}; // 其他平台暂不支持，调用方按空路径处理
+#endif
+		}
+	}
 
+	X_Y::File X_Y::FilesSystem::ExecutablePath()
+	{
+		return QueryExecutablePath();
+	}
+
+	X_Y::File X_Y::FilesSystem::ExecutableDirectory()
+	{
+		const File self = QueryExecutablePath();
+		return self.empty() ? File{} : self.parent_path();
+	}
 #ifdef XY_PLATFORM_WINDOWS
 
 	std::optional<std::wstring> FilesSystem::OpenFileDialog(const char *filter)
@@ -77,4 +107,3 @@ namespace X_Y
 #endif
 
 }
-

@@ -67,6 +67,37 @@ namespace
                 "decoded chunked body mismatch");
     }
 
+    void TestRequestParsingAndSerialization()
+    {
+        HttpParser parser(HttpParser::Kind::Request);
+        Require(Feed(parser, "POST /submit HTTP/1.1\r\nHost: example.com\r\n"
+                             "Transfer-Encoding: chunked\r\n\r\n4\r\nte") ==
+                    HttpParseStatus::NeedMore,
+                "partial chunked request should need more data");
+        Require(Feed(parser, "st\r\n0\r\n\r\n") == HttpParseStatus::Complete,
+                "chunked request should parse");
+
+        const Request &parsed = parser.GetRequest();
+        Require(parsed.method == HttpMethod::Post && parsed.target == "/submit",
+                "parsed request line should preserve method and target");
+        Require(parsed.body.Size == 4 &&
+                    std::string(reinterpret_cast<const char *>(parsed.body.Data),
+                                parsed.body.Size) == "test",
+                "chunked request body should be decoded");
+
+        Request request;
+        request.method = HttpMethod::Post;
+        request.target = "/submit";
+        AddHeader(request.headers, "Host", "example.com");
+        AddHeader(request.headers, "Transfer-Encoding", "chunked");
+        SetText(request, "test");
+        const std::string serialized = ToBytes(request);
+        Require(serialized.find("Transfer-Encoding: chunked\r\n") != std::string::npos,
+                "request serializer should preserve supported chunked framing");
+        Require(serialized.find("4\r\ntest\r\n0\r\n\r\n") != std::string::npos,
+                "request serializer should encode the body as a chunk");
+    }
+
     void TestCloseDelimitedResponse()
     {
         HttpParser parser(HttpParser::Kind::Response);
@@ -333,6 +364,7 @@ int main()
 {
     TestContentLengthAndReset();
     TestChunkedResponse();
+    TestRequestParsingAndSerialization();
     TestMalformedMessages();
     TestResponsesWithoutBody();
     TestSerializerRejectsInvalidHeaders();

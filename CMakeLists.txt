@@ -5,7 +5,54 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+
+
+
+
+if(WIN32)
+add_compile_definitions(
+    XY_PLATFORM_WINDOWS
+)
+endif()
+
 include(CTest)
+
+include(FetchContent)
+if(POLICY CMP0135)
+    cmake_policy(SET CMP0135 NEW)
+endif()
+set(XY_LOCAL_BOOST_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/build/_deps/xy_boost-src")
+if(NOT FETCHCONTENT_SOURCE_DIR_XY_BOOST)
+    if(EXISTS "${XY_LOCAL_BOOST_SOURCE}/boost/version.hpp")
+        file(STRINGS "${XY_LOCAL_BOOST_SOURCE}/boost/version.hpp"
+            XY_LOCAL_BOOST_VERSION_LINE
+            REGEX "^#define BOOST_VERSION [0-9]+$")
+        if(XY_LOCAL_BOOST_VERSION_LINE STREQUAL "#define BOOST_VERSION 108700")
+            set(FETCHCONTENT_SOURCE_DIR_XY_BOOST "${XY_LOCAL_BOOST_SOURCE}")
+            message(STATUS "Using local Boost 1.87 source: ${XY_LOCAL_BOOST_SOURCE}")
+        else()
+            message(STATUS "Local Boost 1.87 not found; FetchContent will download it.")
+        endif()
+    else()
+        message(STATUS "Local Boost 1.87 not found; FetchContent will download it.")
+    endif()
+endif()
+FetchContent_Declare(
+    xy_boost
+    URL https://archives.boost.io/release/1.87.0/source/boost_1_87_0.tar.bz2
+    URL_HASH SHA256=af57be25cb4c4f4b413ed692fe378affb4352ea50fbe294a11ef548f4d527d89
+)
+FetchContent_GetProperties(xy_boost)
+if(NOT xy_boost_POPULATED)
+    if(POLICY CMP0169)
+        cmake_policy(PUSH)
+        cmake_policy(SET CMP0169 OLD)
+    endif()
+    FetchContent_Populate(xy_boost)
+    if(POLICY CMP0169)
+        cmake_policy(POP)
+    endif()
+endif()
 
 
 file(GLOB XY_CORE_SRC "${CMAKE_CURRENT_SOURCE_DIR}/src/Core/*.cpp")
@@ -95,6 +142,7 @@ target_include_directories(Network PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
 )
+target_include_directories(Network PRIVATE "${xy_boost_SOURCE_DIR}")
 target_link_libraries(Network PUBLIC Memory Thread Core)
 if(WIN32)
     target_link_libraries(Network PUBLIC ws2_32 iphlpapi)
@@ -110,10 +158,14 @@ endif()
 
 file(GLOB XY_LUA_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/vendor/lua/*.c")
 list(FILTER XY_LUA_SOURCES EXCLUDE REGEX "/(lua|ltests|onelua)\\.c$")
-add_library(lua54 STATIC ${XY_LUA_SOURCES})
+add_library(lua54 SHARED ${XY_LUA_SOURCES})
 target_include_directories(lua54 PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/vendor/lua"
 )
+if(WIN32)
+    # Lua 的 luaconf.h 用这个宏区分导出端（LUA_CORE/LUA_LIB）和导入端。
+    target_compile_definitions(lua54 PUBLIC LUA_BUILD_AS_DLL)
+endif()
 if(UNIX)
     target_link_libraries(lua54 PUBLIC m ${CMAKE_DL_LIBS})
 endif()
@@ -126,6 +178,29 @@ target_include_directories(Lua PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/vendor/sol2/include"
 )
 target_link_libraries(Lua PUBLIC lua54)
+
+# 给 Lua 模块 DLL 复用的最小接口：sol2 头文件 + 共享的 lua54。
+add_library(LuaModuleSdk INTERFACE)
+target_include_directories(LuaModuleSdk INTERFACE
+    "${CMAKE_CURRENT_SOURCE_DIR}/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/vendor/sol2/include"
+)
+target_link_libraries(LuaModuleSdk INTERFACE lua54)
+
+# 现有的文件 / 流 / 缓冲 Lua 绑定，编译成一个模块 DLL。
+add_library(LuaIO MODULE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/Lua/bags/LIO.cpp"
+)
+target_link_libraries(LuaIO PRIVATE LuaModuleSdk IO Memory)
+if(MINGW)
+    # sol2 的 usertype 模板在 Debug 下会生成大量 COFF section，MinGW 需要大对象格式。
+    target_compile_options(LuaIO PRIVATE -Wa,-mbig-obj)
+endif()
+set_target_properties(LuaIO PROPERTIES
+    PREFIX ""
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/lua_modules"
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/lua_modules"
+)
 
 
 

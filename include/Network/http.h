@@ -3,6 +3,7 @@
 #include "Memory/Memory.h"
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -105,7 +106,13 @@ namespace X_Y
         static constexpr std::size_t MaxHeaderBytes = 16 * 1024;
         static constexpr std::uint64_t MaxBodyBytes = 1024ull * 1024;
 
-        explicit HttpParser(Kind kind = Kind::Request) : kind(kind) {}
+        explicit HttpParser(Kind kind = Kind::Request);
+        ~HttpParser();
+
+        HttpParser(const HttpParser &) = delete;
+        HttpParser &operator=(const HttpParser &) = delete;
+        HttpParser(HttpParser &&) noexcept;
+        HttpParser &operator=(HttpParser &&) noexcept;
 
         HttpParseStatus Feed(const void *data, std::size_t size);
         HttpParseStatus Feed(const Buffer &buffer);
@@ -122,35 +129,16 @@ namespace X_Y
         void Reset();
 
     private:
-            enum class Phase
-        {
-            StartLine,
-            Headers,
-            Body,
-            CloseDelimitedBody,
-            ChunkSize,
-            ChunkData,
-            ChunkDataCrlf,
-            Trailers,
-            Done,
-            Failed
-        };
-
-        HttpParseStatus Decode();
+        struct Impl;
+        HttpParseStatus Decode(const void *data, std::size_t size);
         bool Fail(const std::string &why);
-        bool ParseStartLine(const std::string &line);
-        bool ParseHeaderLine(const std::string &line);
-        bool BeginBody();
+        void Commit();
 
         Kind kind;
-        Phase phase = Phase::StartLine;
-        std::string pending; // 还没消费的字节
+        std::unique_ptr<Impl> impl;
         std::string error;
         Request request;
         Response response;
-        Buffer body;
-        std::size_t headerBytes = 0;
-        std::uint64_t bodyRemaining = 0;
         bool responseToHead = false;
     };
 

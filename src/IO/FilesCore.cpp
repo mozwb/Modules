@@ -12,6 +12,7 @@
 namespace fs = std::filesystem;
 namespace X_Y
 {
+
     Buffer FilesSystem::ReadFileBinary(const File &filepath)
     {
         std::ifstream stream(filepath, std::ios::binary | std::ios::ate);
